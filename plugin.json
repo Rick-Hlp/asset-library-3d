@@ -1,6 +1,6 @@
 {
   "name": "asset-library-3d",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A 3D asset library on Mira's right rail: lists the GLB, glTF, FBX and OBJ models in the folders you choose (several at once, Windows or macOS paths), drops duplicate copies, old versions and generator intermediates, shows thumbnails, triangle counts, sizes and formats with search and filters, previews any model in 3D (orbit, zoom, pan, lights, textured / clay / wireframe / normals), and puts a model's path into the composer of the conversation you have open, without sending. Read-only. Uses a small local helper that ships in helper/.",
   "license": "MIT",
   "keywords": ["3d", "glb", "gltf", "fbx", "obj", "assets", "viewer", "library"],

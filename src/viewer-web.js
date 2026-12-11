@@ -244,12 +244,12 @@ function infoTable(a, st, cell, mp) {
 
 // ---------- talking ----------
 
-function lookText() {
+function lookRows() {
   const L = viewer.look;
   const bg = (BACKGROUNDS.find((b) => b.id === L.bg) || {}).label;
   const mode = (MODES.find((m) => m.id === L.mode) || {}).label;
-  return '灯光：亮度 ' + L.intensity.toFixed(2) + ' · 方向 ' + Math.round(L.azimuth) + '° · 高度 ' + Math.round(L.elevation) + '° · 环境光 ' + L.env.toFixed(2) +
-    ' · 曝光 ' + L.exposure.toFixed(2) + ' · 投影' + (L.shadow ? '开' : '关') + ' · 背景' + bg + ' · 显示' + mode + ' · 视野 ' + Math.round(L.fov) + '°';
+  return [['亮度', L.intensity.toFixed(2)], ['方向', Math.round(L.azimuth) + '°'], ['高度', Math.round(L.elevation) + '°'], ['环境光', L.env.toFixed(2)],
+    ['曝光', L.exposure.toFixed(2)], ['投影', L.shadow ? '开' : '关'], ['背景', bg], ['显示', mode], ['视野', Math.round(L.fov) + '°']];
 }
 function currentLook() { return { ...viewer.look, camera: viewer.cameraState() }; }
 
@@ -263,11 +263,12 @@ async function talk(withLook) {
       const look = currentLook();
       await postJson('api/look', { h: asset.h, look });
       saved = look;
-      body.look = lookText();
-      body.shot = viewer.shot('image/png');
+      body.rows = lookRows();
+      body.raw = look;
+      body.shot = viewer.shot(viewer.look.bg === 'none' ? 'image/png' : 'image/jpeg');
     }
     const r = await postJson('api/talk', body);
-    if (r.ok) toast(withLook ? '已保存灯光，并把模型、灯光数值和截图放进左边输入框' : '已把模型标签放进左边输入框，补充几句再发送');
+    if (r.ok) toast(withLook ? '已保存灯光：输入框里放了一个「灯光方案」标签（含模型、数值、截图）' : '已把模型标签放进左边输入框，补充几句再发送');
     else if (r.code === 'no_composer') toast('没找到左边打开的会话输入框：先点开要沟通的会话或频道');
     else toast('没放进去：' + (r.error || r.code));
   } catch (e) {

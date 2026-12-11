@@ -83,7 +83,37 @@ export function createTalker(host, log, dataDir) {
     return { ok: true, window: f.window, kind: f.kind };
   }
 
+  // 「保存灯光并去沟通」: one Library page per saved look — the model (embedded, it opens in 3D), the
+  // numbers, the screenshot and the raw values — and ONE tag of that page in the composer, so many
+  // looks stay short and each tag says which model and which look it is.
+  async function lookPage({ file, shot, rows, raw, title }) {
+    const modelId = await docFor(file, GROUP);
+    const shotId = shot ? await docFor(shot, GROUP + '/截图') : null;
+    const md = ['# ' + title, '', '模型：[' + path.basename(file) + '](mirasim://doc/' + modelId + ')', '',
+      '| 项 | 值 |', '|---|---|', ...rows.map(([k, v]) => '| ' + k + ' | ' + v + ' |'), '',
+      ...(shotId ? ['![当前画面](mirasim://doc/' + shotId + ')', ''] : []),
+      '![' + path.basename(file) + '](mirasim://doc/' + modelId + ')', '',
+      '原始数值（3D 素材库预览里「保存灯光」存的，可直接复用）：', '', '```json', JSON.stringify(raw), '```', ''].join('\n');
+    const r = await call({ type: 'spaceDocCreate', kind: 'page', title, text: md, folder: GROUP + '/灯光方案' }, 'spaceDocDone');
+    if (!r.ok || !r.id) throw Object.assign(new Error('资料库没建成灯光页：' + (r.error || '未知原因')), { code: 'doc_failed' });
+    log('灯光页：' + title + ' → ' + r.id);
+    return r.id;
+  }
+
+  async function insertLookOnce(req) {
+    const f = await field();
+    if (!f) return { ok: false, code: 'no_composer' };
+    const id = await lookPage(req);
+    await paste(f, { value: ' mirasim://doc/' + id + ' ' });
+    return { ok: true, window: f.window, kind: f.kind, doc: id };
+  }
+
   return {
+    insertLook(req) {
+      const run = chain.then(() => insertLookOnce(req));
+      chain = run.catch(() => {});
+      return run;
+    },
     insert(req) {
       const run = chain.then(() => insertOnce(req));
       chain = run.catch(() => {});

@@ -68,6 +68,8 @@ const looks = readJson(looksFile, {}); // content hash -> the look saved with �
 const SHOTS = path.join(DATA, 'shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 const failedThumbs = new Set();
+const lookCountFile = path.join(DATA, 'look-count.json');
+const lookCount = readJson(lookCountFile, {});
 // The folders of the last scan, so a restarted helper serves files before the page scans again.
 const rootsFile = path.join(DATA, 'roots.json');
 let roots = readJson(rootsFile, []);
@@ -197,13 +199,18 @@ const ops = {
   async talk(args) {
     const a = assetById(args.id) || lastIndex.assets.find((x) => x.p === args.p);
     if (!a) throw Object.assign(new Error('素材库里没有这个模型'), { code: 'missing' });
-    const files = [a.p];
-    if (args.shot && /^data:image\/png;base64,/.test(args.shot)) {
-      const f = path.join(SHOTS, a.n.replace(/\.[^.]+$/, '') + '-灯光-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.png');
-      fs.writeFileSync(f, Buffer.from(args.shot.split(',')[1], 'base64'));
-      files.push(f);
+    if (!args.rows) return talker.insert({ files: [a.p], text: '' });
+    // A saved look: numbered per model, so tags read 「A3D-04f.glb · 灯光 #2」.
+    const n = (lookCount[a.h] = (lookCount[a.h] || 0) + 1);
+    writeJson(lookCountFile, lookCount);
+    const base = a.n.replace(/\.[^.]+$/, '');
+    let shot = null;
+    if (args.shot && /^data:image\/(png|jpeg);base64,/.test(args.shot)) {
+      shot = path.join(SHOTS, base + '-灯光' + n + '-' + Date.now().toString(36) + (args.shot.startsWith('data:image/png') ? '.png' : '.jpg'));
+      fs.writeFileSync(shot, Buffer.from(args.shot.split(',')[1], 'base64'));
     }
-    return talker.insert({ files, text: args.look ? String(args.look).slice(0, 600) : '' });
+    const rows = (Array.isArray(args.rows) ? args.rows : []).slice(0, 20).map((r) => [String(r[0]).slice(0, 20), String(r[1]).slice(0, 60)]);
+    return talker.insertLook({ file: a.p, shot, rows, raw: args.raw || null, title: a.n + ' · 灯光 #' + n });
   },
 
   // Opens the full-speed preview in Mira's own browser tab, beside the conversation.
