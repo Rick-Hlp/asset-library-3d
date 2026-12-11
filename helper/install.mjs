@@ -50,7 +50,7 @@ if (has('--uninstall')) {
 const app = path.join(DATA, 'app');
 fs.mkdirSync(path.join(app, 'helper'), { recursive: true });
 fs.mkdirSync(path.join(app, 'src'), { recursive: true });
-for (const f of ['asset-helper.mjs', 'host.mjs', 'scan.mjs', 'talk.mjs', 'web.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(app, 'helper', f));
+for (const f of ['asset-helper.mjs', 'host.mjs', 'scan.mjs', 'talk.mjs', 'web.mjs', 'sweep.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(app, 'helper', f));
 fs.mkdirSync(path.join(app, 'helper', 'web'), { recursive: true });
 for (const f of ['viewer.html', 'viewer.js', 'library.html', 'library.js']) fs.copyFileSync(path.join(HERE, 'web', f), path.join(app, 'helper', 'web', f));
 fs.copyFileSync(path.join(ROOT, 'src', 'rules.js'), path.join(app, 'src', 'rules.js'));
@@ -101,11 +101,14 @@ if (process.platform === 'darwin') {
 } else if (process.platform === 'win32') {
   fs.mkdirSync(startupDir, { recursive: true });
   const q = (s) => s.replace(/"/g, '""');
-  fs.writeFileSync(winScript, `Set sh = CreateObject("WScript.Shell")
+  // Windows Script Host reads a script as the ANSI code page unless it is UTF-16 with a BOM: a path
+  // with Chinese letters would break, so write UTF-16LE with its BOM.
+  const vbs = `Set sh = CreateObject("WScript.Shell")
 Set env = sh.Environment("PROCESS")
 ${electron ? 'env("ELECTRON_RUN_AS_NODE") = "1"\n' : ''}env("ASSET_HELPER_DATA") = "${q(DATA)}"
 sh.Run """${q(runtime)}"" ""${q(script)}""", 0, False
-`);
+`;
+  fs.writeFileSync(winScript, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbs, 'utf16le')]));
   execFileSync('wscript.exe', [winScript]);
   console.log('已装好开机自启：' + winScript);
 } else {

@@ -91,6 +91,18 @@ const left2 = (await page.keys(pid)).filter((k) => /^[qrca]\./.test(k));
 assert.equal(left2.length, 0, 'bus keys cleaned: ' + left2.join(','));
 ok('bus keys cleaned up (' + left.length + ' right after, 0 later)');
 
+// Leftovers of a transfer cut short by a helper restart are swept (within about a minute).
+const dead = (Date.now() - 3600e3).toString(36) + '-dead';
+for (const k of ['c.' + dead + '.0', 'c.' + dead + '.1', 'a.' + dead]) await page.set(pid, k, k.startsWith('a.') ? 1 : { i: 0, d: 'x'.repeat(1000) });
+let leftover = [];
+for (let k = 0; k < 30; k++) {
+  await sleep(3000);
+  leftover = (await page.keys(pid)).filter((x) => x.includes(dead));
+  if (!leftover.length) break;
+}
+assert.equal(leftover.length, 0, 'stale chunk keys left: ' + leftover.join(','));
+ok('stale chunk and ack keys of a dead transfer are swept');
+
 console.log(n + ' checks passed');
 page.close();
 process.exit(0);

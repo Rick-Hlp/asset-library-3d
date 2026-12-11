@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs && ~/.mirasim/bin/mirasim-publish plugin check .",
-    "test": "node test/rules.test.mjs"
+    "test": "node test/rules.test.mjs && node test/sweep.test.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

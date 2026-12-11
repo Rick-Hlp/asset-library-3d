@@ -25,6 +25,7 @@ import { Host } from './host.mjs';
 import { scan, slash, nativePath } from './scan.mjs';
 import { createTalker } from './talk.mjs';
 import { startWeb } from './web.mjs';
+import { staleKeys } from './sweep.mjs';
 
 export const VERSION = '0.3.0';
 const APP_ID = 'assetshelf';
@@ -437,14 +438,8 @@ async function tickStreams() {
 
 // Old answers a closed page never collected (and requests nobody served) do not pile up.
 async function sweep(pid, keys) {
-  const now = Date.now();
-  for (const k of keys) {
-    if (!/^[rpq]\./.test(k)) continue;
-    const id = k.slice(2).split('.')[0];
-    if ([...streams.values()].some((s) => s.id === id)) continue;
-    const t = parseInt(id.split('-')[0], 36);
-    if (isFinite(t) && now - t > 10 * 60000) await host.remove(pid, k).catch(() => {});
-  }
+  const active = new Set([...streams.values()].map((s) => s.id));
+  for (const k of staleKeys(keys, active)) await host.remove(pid, k).catch(() => {});
 }
 
 let lastBusy = 0;
