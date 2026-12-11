@@ -61,7 +61,7 @@ app.innerHTML = `
     <div class="bar" id="bar" hidden><i></i></div>
     <div class="row">
       <input type="search" id="q" placeholder="搜索名称或路径">
-      <select id="lib" title="文件夹"></select>
+      <select id="lib" title="文件夹" hidden></select>
       <select id="fmt" title="格式"><option value="">全部格式</option><option value="glb">GLB</option><option value="gltf">glTF</option><option value="fbx">FBX</option><option value="obj">OBJ</option></select>
       <select id="sort" title="排序"><option value="name">按名称</option><option value="tris">按面数</option><option value="size">按大小</option><option value="time">按修改时间</option></select>
       <button type="button" class="btn" id="hid" aria-pressed="false" title="显示被藏起来的重复文件、旧版本和中间件">已隐藏</button>
@@ -111,9 +111,20 @@ function banner(html) {
   $('banner').hidden = !html;
 }
 
-const HELPER_HOWTO = `本机助手没在运行，素材库读不到文件。它随插件附带，在插件目录的 <code>helper/</code> 里：
-  在那个目录运行 <code>node helper/install.mjs</code> 装成开机自启（macOS / Windows 都行），或临时运行 <code>node helper/asset-helper.mjs</code>。
-  <div style="margin-top:6px"><button type="button" class="btn" id="retry">再试一次</button></div>`;
+// The one line that installs the helper from the plugin's installed copy (Mira keeps it under
+// ~/.mirasim/plugins/cache/<market>/asset-library-3d/<version>/), with Mira's own runtime.
+export const INSTALL_CMD = {
+  mac: 'ELECTRON_RUN_AS_NODE=1 /Applications/Mira.app/Contents/MacOS/Mira "$(ls -td ~/.mirasim/plugins/cache/*/asset-library-3d/*/ | head -1)helper/install.mjs"',
+  win: '$p=(Get-ChildItem "$env:USERPROFILE\\.mirasim\\plugins\\cache\\*\\asset-library-3d\\*" -Directory | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\\Programs\\Mira\\Mira.exe" "$p\\helper\\install.mjs"',
+};
+const isWin = /win/i.test(navigator.platform || '') || /Windows/i.test(navigator.userAgent || '');
+const HELPER_HOWTO = () => `<b>还差一步：装「本机助手」</b>（只需一次，之后开机自动运行）
+  <div style="margin-top:4px">任选一种：</div>
+  <div style="margin-top:4px">① 对 Mira 里的智能体说「<b>帮我装 3D 素材库的本机助手</b>」，它会照插件附带的说明代装。</div>
+  <div style="margin-top:4px">② 自己装：打开${isWin ? ' PowerShell' : '「终端」'}，粘贴这一行回车：</div>
+  <pre style="white-space:pre-wrap;word-break:break-all;margin:4px 0;padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--foreground,#000) 7%,transparent);font:11.5px ui-monospace,Menlo,monospace">${esc(isWin ? INSTALL_CMD.win : INSTALL_CMD.mac)}</pre>
+  <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn primary" id="copycmd">复制命令</button><button type="button" class="btn" id="retry">装好了，再试一次</button></div>
+  <div class="muted" style="margin-top:6px;font-size:11.5px;line-height:1.5">为什么要它：Mira 插件运行在沙盒里，而素材在你电脑的磁盘上——插件既读不到本机文件，也不能往输入框里放标签，只能靠这个小服务来做。它只在本机运行、只读你在设置里列出的文件夹，不改任何文件；源码随插件公开（<code>helper/</code> 目录），可以自己查看。Mira 官方开放对应接口后会去掉它。</div>`;
 
 // ---------- the list ----------
 
@@ -348,10 +359,15 @@ async function scan() {
 }
 
 function showHelperMissing() {
-  banner(HELPER_HOWTO);
+  banner(HELPER_HOWTO());
   setStatus('');
   const b = document.getElementById('retry');
   if (b) b.onclick = () => boot();
+  const c = document.getElementById('copycmd');
+  if (c) c.onclick = async () => {
+    const cmd = isWin ? INSTALL_CMD.win : INSTALL_CMD.mac;
+    if (await copyText(cmd)) toast('已复制，粘到' + (isWin ? ' PowerShell' : '终端') + '里回车'); else showPathBox(cmd);
+  };
 }
 
 // ---------- settings ----------

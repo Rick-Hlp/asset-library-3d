@@ -34,21 +34,27 @@ Mira 右栏上的 3D 素材库。把你电脑上几个文件夹里的模型汇�
 | 插件（`pro.mira/`） | 右栏页面和设置页，跑在 Mira 的插件沙箱里 |
 | 本机助手（`helper/`） | 在你电脑上常驻的一个小服务。插件沙箱读不到本机文件、也碰不到输入框，这些都由它来做：按设置扫描文件夹（只读）、给预览页供模型数据、把标签放进输入框 |
 
+> **为什么要本机助手**：Mira 插件运行在沙盒里，而素材在你电脑的磁盘上。插件既读不到本机文件，也不能往输入框里放标签，所以只能通过这样一个本机小服务来处理。Mira 官方开放对应接口后会去掉它。
+>
+> **源码公开**：本插件以 MIT 许可证开源，助手的全部代码就在 `helper/` 目录（装好后也在插件的安装目录里），可以自己查看它做了什么。
+
 本机助手只监听 `127.0.0.1`，地址里带一串随机密钥，校验请求来源，只读取设置里列出的文件夹中的模型和贴图文件。它用 Mira 自带的运行环境，不需要另装 Node。
 
 ### 安装
 
 1. **装插件**：Mira 里打开「设置 › 插件 › Mira 插件 › 添加自己的」，选「从本地文件夹添加」（选本仓库打包后的 `dist-plugin`）或「从 Git 添加」（填仓库地址）。
-2. **装本机助手**（开机自启）：在本仓库目录里运行
-   - macOS：
+2. **装本机助手**（只需一次，之后开机自启）。在 Mira 里装插件不会自动运行本机程序，这一步要你点头。三种方式任选：
+   - **让智能体代装**：对 Mira 里的智能体说「帮我装 3D 素材库的本机助手」，插件附带的技能会教它怎么装。
+   - **照面板提示装**：没装助手时，素材库面板会显示一行安装命令和「复制命令」按钮，粘到终端（Windows 用 PowerShell）回车。
+   - **手动**：macOS 终端：
      ```sh
-     ELECTRON_RUN_AS_NODE=1 /Applications/Mira.app/Contents/MacOS/Mira helper/install.mjs
+     ELECTRON_RUN_AS_NODE=1 /Applications/Mira.app/Contents/MacOS/Mira "$(ls -td ~/.mirasim/plugins/cache/*/asset-library-3d/*/ | head -1)helper/install.mjs"
      ```
-   - Windows（PowerShell）：
+     Windows PowerShell：
      ```powershell
-     $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\Programs\Mira\Mira.exe" helper\install.mjs
+     $p=(Get-ChildItem "$env:USERPROFILE\.mirasim\plugins\cache\*\asset-library-3d\*" -Directory | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\Programs\Mira\Mira.exe" "$p\helper\install.mjs"
      ```
-   - 已装 Node 22 及以上的话，也可以直接 `node helper/install.mjs`。
+     从源码仓库装的话，在仓库目录里运行 `node helper/install.mjs`（Node 22 及以上）即可。
 
    可选参数：`--folder <路径> --name <显示名>`（可重复，作为没改设置前的默认文件夹），`--uninstall`（移除开机自启，保留数据）。
    macOS 装成 LaunchAgent（`pro.asset-library-3d.helper`），Windows 放进「启动」文件夹。
@@ -115,21 +121,27 @@ A 3D asset library on Mira's right bar. It gathers the models from several folde
 | Plugin (`pro.mira/`) | The right-bar page and the settings page, running in Mira's plugin sandbox |
 | Local helper (`helper/`) | A small service that runs on your computer. The plugin sandbox cannot read local files or reach the composer, so the helper does: it scans the folders from the settings (read-only), serves model data to the preview, and puts tags into the composer |
 
+> **Why a local helper**: Mira plugins run in a sandbox while your assets sit on your computer's disk. The plugin can neither read local files nor put tags into the composer, so a small local service is the only way to do it. It will be dropped once Mira opens matching interfaces to plugins.
+>
+> **Open source**: this plugin is MIT-licensed; all of the helper's code is in `helper/` (also inside the plugin's installed folder), so you can read exactly what it does.
+
 The helper listens on `127.0.0.1` only, behind a random token in its address, checks where each request comes from, and reads only model and texture files inside the folders you listed. It runs on Mira's own runtime; no separate Node install is needed.
 
 ### Install
 
 1. **Install the plugin**: in Mira open Settings › Plugins › Mira plugins › Add your own, then "Add from local folder" (this repository's packed `dist-plugin`) or "Add from Git" (the repository address).
-2. **Install the local helper** (starts at login), from this repository's folder:
-   - macOS:
+2. **Install the local helper** (once; it then starts at login). Installing a plugin in Mira never starts a program on your computer by itself, so this step is yours to approve. Any of:
+   - **Ask an agent**: tell an agent in Mira 「帮我装 3D 素材库的本机助手」 ("install the 3D asset library helper"); the skill that ships with the plugin tells it how.
+   - **From the panel**: while the helper is missing, the library panel shows the one-line command with a 「复制命令」 (Copy) button; paste it into Terminal (PowerShell on Windows) and press Enter.
+   - **By hand**: macOS Terminal:
      ```sh
-     ELECTRON_RUN_AS_NODE=1 /Applications/Mira.app/Contents/MacOS/Mira helper/install.mjs
+     ELECTRON_RUN_AS_NODE=1 /Applications/Mira.app/Contents/MacOS/Mira "$(ls -td ~/.mirasim/plugins/cache/*/asset-library-3d/*/ | head -1)helper/install.mjs"
      ```
-   - Windows (PowerShell):
+     Windows PowerShell:
      ```powershell
-     $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\Programs\Mira\Mira.exe" helper\install.mjs
+     $p=(Get-ChildItem "$env:USERPROFILE\.mirasim\plugins\cache\*\asset-library-3d\*" -Directory | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\Programs\Mira\Mira.exe" "$p\helper\install.mjs"
      ```
-   - With Node 22 or newer installed, `node helper/install.mjs` works too.
+     From a source checkout, `node helper/install.mjs` (Node 22+) in the repository folder works too.
 
    Options: `--folder <path> --name <label>` (repeatable; default folders until the settings are changed), `--uninstall` (removes the login item, keeps the data).
    On macOS it installs a LaunchAgent (`pro.asset-library-3d.helper`); on Windows a script in the Startup folder.
