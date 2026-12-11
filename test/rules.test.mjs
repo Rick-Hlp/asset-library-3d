@@ -49,18 +49,18 @@ t('with name rules: classify keeps final / highest version and the shortest dupl
 
 t('full paths keep the root system separator', () => {
   assert.equal(fullPath('E:\\工作归档\\素材\\', 'a/b/TanTou_A.glb'), 'E:\\工作归档\\素材\\a\\b\\TanTou_A.glb');
-  assert.equal(fullPath('/Users/rick/气垫船mir', 'assets/TOWN-35.glb'), '/Users/rick/气垫船mir/assets/TOWN-35.glb');
+  assert.equal(fullPath('/Users/you/项目', 'assets/TOWN-35.glb'), '/Users/you/项目/assets/TOWN-35.glb');
   assert.equal(fullPath('\\\\nas\\share', 'x.obj'), '\\\\nas\\share\\x.obj');
   assert.equal(fullPath('', 'x.obj'), 'x.obj');
 });
 
 t('filters skip hidden, backup and listed folders and intermediate files', () => {
-  const f = makeFilter({ exclude: ['给Rick的待办/30-烘焙验证'], skipWords: ['_proxy'], nameRules: true });
+  const f = makeFilter({ exclude: ['待办/30-烘焙验证'], skipWords: ['_proxy'], nameRules: true });
   assert.equal(f.dir('.git', '.git'), false);
   assert.equal(f.dir('node_modules', 'web/node_modules'), false);
   assert.equal(f.dir('备份', 'a/备份'), false);
   assert.equal(f.dir('assets', 'assets'), true);
-  assert.equal(f.dir('blender', '给Rick的待办/30-烘焙验证/blender'), false);
+  assert.equal(f.dir('blender', '待办/30-烘焙验证/blender'), false);
   assert.equal(f.file('ship_WIP.glb', 'ship_WIP.glb'), '中间文件（名字规则）');
   assert.equal(f.file('ship_proxy.glb', 'ship_proxy.glb'), '设置里排除的文件名');
   assert.equal(f.file('ship.glb', 'ship.glb'), null);
