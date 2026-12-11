@@ -135,7 +135,7 @@ const ops = {
     const folders = (cfg.folders || []).filter((f) => f && String(f.path || '').trim());
     roots = folders.filter((f) => f.on !== false).map((f) => path.resolve(String(f.path).trim()));
     writeJson(rootsFile, roots);
-    const res = await scan(folders, cache, { exclude: cfg.exclude || [], skipWords: cfg.skipWords || [], skipDirs: cfg.skipDirs || [] }, progress);
+    const res = await scan(folders, cache, { exclude: cfg.exclude || [], skipWords: cfg.skipWords || [], skipDirs: cfg.skipDirs || [], nameRules: cfg.nameRules === true }, progress);
     writeJson(cacheFile, Object.fromEntries(cache));
     seedThumbs(res.assets);
     for (const a of res.assets) {
@@ -236,7 +236,8 @@ const webHandlers = {
     const a = assetById(id);
     if (!a) return null;
     const lib = (lastIndex.libs || [])[a.L];
-    return { ...a, lib: lib ? lib.name : '', look: a.h ? looks[a.h] || null : null, th: hasThumb(a.h) ? 1 : 0 };
+    const variants = a.g ? lastIndex.assets.filter((x) => x.g === a.g && x.st === 'ok').sort((x, y) => (y.tr || 0) - (x.tr || 0)).map((x) => ({ id: x.id, n: x.n, tr: x.tr, an: x.an, s: x.s, r: x.r })) : [];
+    return { ...a, lib: lib ? lib.name : '', look: (a.h && looks[a.h]) || (a.g && looks['g:' + a.g]) || null, th: hasThumb(a.h) ? 1 : 0, variants };
   },
   readable: (p) => readable(p),
   list: (d) => ops.list({ d }),
@@ -244,9 +245,12 @@ const webHandlers = {
     return lastIndex.assets.filter((a) => a.st === 'ok' && a.h && !hasThumb(a.h) && !failedThumbs.has(a.h) && a.s <= 60 * 1048576)
       .sort((x, y) => x.s - y.s).map((a) => ({ p: a.p, h: a.h }));
   },
-  async look({ h, look }) {
+  // Saved per file and for its variant group, so the high and the low poly of one model share it
+  // until one of them saves its own.
+  async look({ h, g, look }) {
     if (!/^[0-9a-f]{8,}$/i.test(String(h)) || !look || typeof look !== 'object') throw Object.assign(new Error('灯光数据不对'), { code: 'invalid' });
     looks[h] = { ...look, savedAt: Date.now() };
+    if (g && /^[0-9a-z]{1,16}$/.test(String(g))) looks['g:' + g] = looks[h];
     writeJson(looksFile, looks);
     return { ok: true };
   },

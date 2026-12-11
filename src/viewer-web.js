@@ -76,6 +76,7 @@ body { display: flex; flex-direction: column; }
 document.body.innerHTML = `
   <div class="top">
     <span class="t" id="title">3D 预览</span>
+    <select class="btn" id="variant" hidden title="同一素材的其它版本（比如高面和减面），切换时灯光和视角不变"></select>
     <button type="button" class="btn" id="reset" title="回到初始视角">重置视角</button>
     <button type="button" class="btn" id="shotbtn" title="把当前画面存成图片">截图</button>
     <button type="button" class="btn" id="sidebtn" aria-pressed="true">面板</button>
@@ -261,7 +262,7 @@ async function talk(withLook) {
     const body = { id: asset.id };
     if (withLook) {
       const look = currentLook();
-      await postJson('api/look', { h: asset.h, look });
+      await postJson('api/look', { h: asset.h, g: asset.g, look });
       saved = look;
       body.rows = lookRows();
       body.raw = look;
@@ -286,33 +287,60 @@ $('shotbtn').onclick = () => {
 
 // ---------- open ----------
 
+let loadToken = 0;
+async function loadInto(a, keepView) {
+  const load = $('load');
+  const token = ++loadToken;
+  load.hidden = false; load.className = 'load'; load.textContent = '正在读取 ' + a.n + '…';
+  const cam = keepView ? viewer.cameraState() : null;
+  const t0 = performance.now();
+  const m = await loadModel(a.p, (d, t) => { if (token === loadToken) load.textContent = '正在读取 ' + fmtBytes(d) + ' / ' + fmtBytes(t); });
+  if (token !== loadToken) { disposeObject(m.object); m.revoke(); return; }
+  const ms = performance.now() - t0;
+  const st = objectStats(m.object, m.animations);
+  const cell = viewer.show(m.object, m.animations);
+  if (cam) viewer.setCamera(cam); else if (saved && saved.camera) viewer.setCamera(saved.camera);
+  syncAll();
+  $('info').innerHTML = infoTable(a, st, cell, maps(m.object)) + `<div class="hint" style="margin-top:4px">读取并显示用时 ${(ms / 1000).toFixed(2)} 秒${saved && !keepView ? ' · 已恢复上次保存的灯光和视角' : ''}</div>`;
+  anims = m.animations || [];
+  $('animbox').hidden = !anims.length;
+  if (anims.length) {
+    $('clip').innerHTML = '<option value="-1">不播放</option>' + anims.map((c, i) => `<option value="${i}">${esc(c.name || '动画 ' + (i + 1))}</option>`).join('');
+    $('clip').value = '0';
+  }
+  load.hidden = true;
+  window.__ready = { ms, tris: st.tr };
+  if (!a.th) renderThumb(m.object, 192).then((url) => postJson('api/thumb', { h: a.h, url, stats: st })).catch(() => {});
+}
+
+function showAsset(a) {
+  asset = a;
+  document.title = a.n + ' · 3D 预览';
+  $('title').innerHTML = esc(a.n) + '<small>' + esc(a.lib || '') + '</small>';
+  $('title').title = a.dp;
+  const vs = a.variants || [];
+  const sel = $('variant');
+  sel.hidden = vs.length < 2;
+  sel.innerHTML = vs.map((v) => `<option value="${esc(v.id)}"${v.id === a.id ? ' selected' : ''}>${esc((v.tr === 0 && v.an ? '只有动画' : fmtNum(v.tr) + ' 面') + ' · ' + v.n)}</option>`).join('');
+}
+$('variant').onchange = async (e) => {
+  try {
+    const a = await getJson('api/asset?id=' + encodeURIComponent(e.target.value));
+    showAsset(a);
+    history.replaceState(null, '', location.pathname + '?id=' + encodeURIComponent(a.id));
+    await loadInto(a, true);
+  } catch (err) { $('load').className = 'load err'; $('load').textContent = '打不开这个版本：' + (err.message || err); }
+};
+
 async function open() {
   const load = $('load');
   try {
-    asset = await getJson('api/asset?id=' + encodeURIComponent(params.get('id') || ''));
-    document.title = asset.n + ' · 3D 预览';
-    $('title').innerHTML = esc(asset.n) + '<small>' + esc(asset.lib || '') + '</small>';
-    $('title').title = asset.dp;
-    saved = asset.look || null;
-    if (saved) { viewer.set(saved); }
+    const a = await getJson('api/asset?id=' + encodeURIComponent(params.get('id') || ''));
+    showAsset(a);
+    saved = a.look || null;
+    if (saved) viewer.set(saved);
     syncAll();
-    const t0 = performance.now();
-    const m = await loadModel(asset.p, (d, t) => { load.textContent = '正在读取 ' + fmtBytes(d) + ' / ' + fmtBytes(t); });
-    const ms = performance.now() - t0;
-    const st = objectStats(m.object, m.animations);
-    const cell = viewer.show(m.object, m.animations);
-    if (saved && saved.camera) viewer.setCamera(saved.camera);
-    syncAll();
-    $('info').innerHTML = infoTable(asset, st, cell, maps(m.object)) + `<div class="hint" style="margin-top:4px">读取并显示用时 ${(ms / 1000).toFixed(2)} 秒${saved ? ' · 已恢复上次保存的灯光和视角' : ''}</div>`;
-    anims = m.animations || [];
-    if (anims.length) {
-      $('clip').innerHTML = '<option value="-1">不播放</option>' + anims.map((c, i) => `<option value="${i}">${esc(c.name || '动画 ' + (i + 1))}</option>`).join('');
-      $('clip').value = '0';
-      $('animbox').hidden = false;
-    }
-    load.hidden = true;
-    window.__ready = { ms, tris: st.tr };
-    if (!asset.th) renderThumb(m.object, 192).then((url) => postJson('api/thumb', { h: asset.h, url, stats: st })).catch(() => {});
+    await loadInto(a, false);
     setTimeout(fillThumbs, 1500);
   } catch (e) {
     load.className = 'load err';

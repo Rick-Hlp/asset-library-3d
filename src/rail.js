@@ -12,6 +12,7 @@ const PAGE_CSS = `
 .banner[hidden] { display: none; }
 .thumb .ext { font-size: 16px; }
 .card[draggable=true] { cursor: grab; }
+.vsel { width: 100%; font-size: 11.5px; margin: 2px 0; padding: 1px 2px; border-radius: 5px; border: 1px solid var(--border, #d0d0d0); background: var(--background, #fff); }
 .where { font-size: 11px; color: var(--muted-foreground, #6b6b6b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer { position: fixed; inset: 0; z-index: 45; background: var(--background, #fff); overflow: auto; }
 .drawer[hidden] { display: none; }
@@ -76,6 +77,26 @@ let cfg = null;
 let defaults = null;
 let index = { libs: [], assets: [] };
 let byId = new Map();
+let groupsOf = new Map(); // variant group id -> shown assets, most faces first
+const picked = new Map(); // group id -> the variant id chosen on its card
+
+function buildGroups() {
+  groupsOf = new Map();
+  for (const a of index.assets) {
+    if (a.st && a.st !== 'ok') continue;
+    const g = a.g || a.id;
+    const list = groupsOf.get(g);
+    if (list) list.push(a); else groupsOf.set(g, [a]);
+  }
+  for (const list of groupsOf.values()) list.sort((x, y) => (y.tr || 0) - (x.tr || 0) || (y.m || 0) - (x.m || 0) || (x.n < y.n ? -1 : 1));
+}
+const variantsOf = (a) => (a.st && a.st !== 'ok' ? [a] : groupsOf.get(a.g || a.id) || [a]);
+function variantLabel(v, list) {
+  const faces = v.tr === 0 && v.an ? '只有动画' : v.tr != null ? fmtNum(v.tr) + ' 面' : v.e.toUpperCase();
+  const i = list.indexOf(v);
+  const mark = i === 0 && list.length > 1 && (list[1].tr || 0) < (v.tr || 0) ? '（最高）' : i === list.length - 1 && list.length > 1 && (list[i - 1].tr || 0) > (v.tr || 0) && v.tr ? '（最低）' : '';
+  return faces + mark + ' · ' + v.n;
+}
 const thumbs = new Map(); // content hash -> data URL
 let helperOk = false;
 
@@ -133,27 +154,36 @@ function cardStats(a) {
   return s.join(' · ');
 }
 
-function card(a) {
+function card(first) {
+  const list = variantsOf(first);
+  const g = first.g || first.id;
+  const a = (picked.has(g) && byId.get(picked.get(g))) || first;
   const el = document.createElement('div');
   el.className = 'card' + (a.st && a.st !== 'ok' ? ' dim' : '');
   el.dataset.id = a.id;
   if (a.h) el.dataset.h = a.h;
   el.draggable = true;
   const th = thumbs.get(a.h);
-  const tag = a.st && a.st !== 'ok' ? ST_LABEL[a.st] : '';
+  const tag = a.st && a.st !== 'ok' ? ST_LABEL[a.st] : list.length > 1 ? list.length + ' 个版本' : '';
   const dir = a.r.includes('/') ? a.r.slice(0, a.r.lastIndexOf('/')) : '';
   el.innerHTML = `
-    <div class="thumb" title="点开 3D 预览">${th ? `<img alt="" src="${th}">` : `<span class="ext">${esc(a.e.toUpperCase())}</span>`}${tag ? `<span class="tag" title="${esc(reason(a))}">${esc(tag)}</span>` : ''}</div>
+    <div class="thumb" title="点开 3D 预览">${th ? `<img alt="" src="${th}">` : `<span class="ext">${esc(a.e.toUpperCase())}</span>`}${tag ? `<span class="tag" title="${esc(a.st && a.st !== 'ok' ? reason(a) : '名字相近的几份文件（比如高面和减面），都保留着，下面切换')}">${esc(tag)}</span>` : ''}</div>
     <div class="info">
       <div class="name" title="${esc(a.n)}">${esc(a.n)}</div>
+      ${list.length > 1 ? `<select class="vsel" title="切换这一组里的版本：都保留着，按面数从高到低">${list.map((v) => `<option value="${esc(v.id)}"${v === a ? ' selected' : ''}>${esc(variantLabel(v, list))}</option>`).join('')}</select>` : ''}
       <div class="meta" data-stats>${esc(cardStats(a))}</div>
       <div class="where" title="${esc(a.dp)}">${esc(libName(a) + (dir ? ' / ' + dir : ''))}</div>
-      <div class="acts"><button type="button" class="btn primary" data-act="talk" title="把这个模型的完整路径放进左边当前会话的输入框，不发送">去沟通</button><button type="button" class="btn" data-act="open">预览</button></div>
+      <div class="acts"><button type="button" class="btn primary" data-act="talk" title="把这个模型作为标签放进左边当前会话的输入框，不发送">去沟通</button><button type="button" class="btn" data-act="open">预览</button></div>
     </div>`;
   el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', a.dp); e.dataTransfer.effectAllowed = 'copy'; });
   el.querySelector('[data-act="talk"]').onclick = (e) => goTalk(a, e.currentTarget);
   el.querySelector('[data-act="open"]').onclick = () => preview(a);
   el.querySelector('.thumb').onclick = () => preview(a);
+  const sel = el.querySelector('.vsel');
+  if (sel) {
+    sel.onclick = (e) => e.stopPropagation();
+    sel.onchange = () => { picked.set(g, sel.value); const next = card(first); cardIo.unobserve(el); el.replaceWith(next); };
+  }
   cardIo.observe(el);
   return el;
 }
@@ -175,11 +205,13 @@ function apply() {
   const sort = SORTS[$('sort').value] || SORTS.name;
   const hiddenN = index.assets.filter((a) => a.st && a.st !== 'ok').length;
   $('hid').textContent = '已隐藏 ' + hiddenN;
-  view = index.assets.filter((a) =>
-    (hid || !a.st || a.st === 'ok') &&
-    (!fmt || a.e === fmt) &&
-    (lib === '' || String(a.L) === lib) &&
-    (!q.length || q.every((w) => (a.n + ' ' + a.r + ' ' + libName(a)).toLowerCase().includes(w))));
+  // One card per variant group (its first, most-faces variant stands for it); hidden files, when
+  // shown, are cards of their own.
+  const match = (a) => (!fmt || a.e === fmt) && (lib === '' || String(a.L) === lib) &&
+    (!q.length || q.every((w) => (a.n + ' ' + a.r + ' ' + libName(a)).toLowerCase().includes(w)));
+  view = [];
+  for (const list of groupsOf.values()) if (list.some(match)) view.push(list[0]);
+  if (hid) for (const a of index.assets) if (a.st && a.st !== 'ok' && match(a)) view.push(a);
   view.sort(sort);
   grid.innerHTML = '';
   grid.appendChild(more);
@@ -292,6 +324,7 @@ async function scan() {
     const res = await request('index', { cfg }, { timeout: 8000, work: 600000, onProgress: (d, t, text) => text && setStatus('正在扫描… ' + text) });
     index = res;
     byId = new Map(res.assets.map((a) => [a.id, a]));
+    buildGroups();
     const libSel = $('lib');
     const keep = libSel.value;
     libSel.innerHTML = '<option value="">全部文件夹</option>' + res.libs.map((l) => `<option value="${l.i}">${esc(l.name)}</option>`).join('');
@@ -299,7 +332,9 @@ async function scan() {
     libSel.hidden = res.libs.length < 2;
     const ok = res.assets.filter((a) => a.st === 'ok').length;
     const bad = res.libs.filter((l) => l.err);
-    setStatus('共 ' + ok + ' 个素材' + (res.assets.length > ok ? '（另有 ' + (res.assets.length - ok) + ' 个重复、旧版本或中间件已隐藏）' : '') +
+    const multi = [...groupsOf.values()].filter((l) => l.length > 1).length;
+    setStatus('共 ' + groupsOf.size + ' 个素材、' + ok + ' 个文件' + (multi ? '（' + multi + ' 个素材有多个版本，卡片上切换）' : '') +
+      (res.assets.length > ok ? '，另有 ' + (res.assets.length - ok) + ' 个' + (cfg && cfg.nameRules ? '重复或按名字规则' : '内容完全相同的副本') + '已隐藏' : '') +
       ' · 扫描 ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒，' + (res.changed ? '新增或改动 ' + res.changed + ' 个' : '没有变化') + (res.cut ? ' · 文件太多，只收了前 30000 个' : ''));
     banner(bad.length ? bad.map((l) => esc(l.name) + '：' + esc(l.err) + '（<code>' + esc(l.path) + '</code>）').join('<br>') : '');
     apply();

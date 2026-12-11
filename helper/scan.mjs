@@ -211,14 +211,15 @@ export async function scan(folders, cache, options = {}, onProgress = () => {}) 
   const seen = new Set(live.map((f) => f.abs));
   for (const k of [...cache.keys()]) if (!seen.has(k)) cache.delete(k);
   // classify on "<folder>/<rel>" so versions never fold across folders; dups do (earlier folder wins).
-  const rows = live.map((f) => ({ r: f.lib + '/' + f.rel, h: f.h, x: f.x, pri: f.lib, f }));
-  classify(rows);
+  const rows = live.map((f) => ({ r: f.lib + '/' + f.rel, h: f.h, x: f.x, pri: f.lib, lib: f.lib, f }));
+  classify(rows, { nameRules: options.nameRules === true });
   const byR = new Map(rows.map((r) => [r.r, r]));
-  const assets = rows.map(({ st, of, f, x }) => {
+  const assets = rows.map(({ st, of, f, x, g }) => {
     const p = slash(f.abs);
     const a = { id: shortId(p), p, dp: nativePath(f.abs), n: f.name, e: extOf(f.name), s: f.s, m: f.m, L: f.lib, r: f.rel, h: f.h ? f.h.slice(0, 16) : '', st: f.err ? 'err' : st };
     if (of) { const w = byR.get(of); if (w) a.of = shortId(slash(w.f.abs)); }
     if (x) a.x = x;
+    if (g) a.g = shortId(g);
     if (f.st) Object.assign(a, f.st);
     return a;
   });
