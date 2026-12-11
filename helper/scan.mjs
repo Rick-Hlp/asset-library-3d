@@ -171,6 +171,7 @@ async function pool(items, n, fn) {
 
 // folders: [{ path, name, on }]; cache: Map(abs -> { s, m, h, st }); options: { exclude, skipWords, skipDirs, maxFiles }
 export async function scan(folders, cache, options = {}, onProgress = () => {}) {
+  const T = options.T || ((zh) => zh);
   const t0 = Date.now();
   const filter = makeFilter(options);
   const libs = [];
@@ -183,13 +184,13 @@ export async function scan(folders, cache, options = {}, onProgress = () => {}) 
     libs.push(lib);
     if (!lib.on) continue;
     let st;
-    try { st = await fsp.stat(root); } catch (_) { lib.err = '文件夹不存在或读不了'; continue; }
-    if (!st.isDirectory()) { lib.err = '这不是文件夹'; continue; }
+    try { st = await fsp.stat(root); } catch (_) { lib.err = T('文件夹不存在或读不了', 'The folder does not exist or cannot be read'); continue; }
+    if (!st.isDirectory()) { lib.err = T('这不是文件夹', 'Not a folder'); continue; }
     const found = [];
     lib.dirs = await walk(root, filter, max - files.length, found);
     for (const x of found) files.push({ ...x, lib: i, root, abs: path.join(root, x.rel) });
     lib.n = found.length;
-    onProgress('已列出 ' + files.length + ' 个模型');
+    onProgress(T('已列出 ' + files.length + ' 个模型', files.length + ' models listed'));
   }
   let changed = 0, done = 0;
   await pool(files, 4, async (f) => {
@@ -205,7 +206,7 @@ export async function scan(folders, cache, options = {}, onProgress = () => {}) 
       f.st = await quickStats(f.abs, extOf(f.name), f.s);
       cache.set(f.abs, { s: f.s, m: f.m, h: f.h, st: f.st });
     }
-    if (++done % 50 === 0) onProgress('核对 ' + done + ' / ' + files.length);
+    if (++done % 50 === 0) onProgress(T('核对 ', 'checked ') + done + ' / ' + files.length);
   });
   const live = files.filter((f) => !f.gone);
   const seen = new Set(live.map((f) => f.abs));

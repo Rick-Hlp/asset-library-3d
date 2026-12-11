@@ -1,5 +1,7 @@
 // Shared by the pages: the call limiter, formatting, copying a path, toasts and the base styles.
 
+import { L } from './i18n.js';
+export { L };
 export const space = window.space;
 
 // ---------- one limiter for every host call (the host allows a burst of 30, then 10 per second) ----------
@@ -42,8 +44,14 @@ export async function call(fn) {
 
 export function fmtNum(n) {
   if (n == null) return '—';
-  if (n >= 1e8) return +(n / 1e8).toFixed(1) + ' 亿';
-  if (n >= 1e4) return +(n / 1e4).toFixed(1) + ' 万';
+  if (L(true, false)) {
+    if (n >= 1e8) return +(n / 1e8).toFixed(1) + ' 亿';
+    if (n >= 1e4) return +(n / 1e4).toFixed(1) + ' 万';
+    return String(n);
+  }
+  if (n >= 1e9) return +(n / 1e9).toFixed(1) + 'B';
+  if (n >= 1e6) return +(n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e4) return +(n / 1e3).toFixed(1) + 'k';
   return String(n);
 }
 export function fmtBytes(b) {
@@ -59,12 +67,18 @@ export function fmtDims(d) {
   return d ? d.map(fmtLen).join(' × ') : '—';
 }
 export function fmtTime(ts) {
-  if (!ts) return '从未';
+  if (!ts) return L('从未', 'never');
   const d = new Date(ts);
   const p = (x) => String(x).padStart(2, '0');
   return d.getMonth() + 1 + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
-export const ST_LABEL = { ok: '', dup: '重复', old: '旧版本', excl: '中间件', err: '读不了' };
+export const ST_LABEL = {
+  ok: '',
+  get dup() { return L('重复', 'Duplicate'); },
+  get old() { return L('旧版本', 'Old version'); },
+  get excl() { return L('中间件', 'Intermediate'); },
+  get err() { return L('读不了', 'Unreadable'); },
+};
 
 export function esc(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -105,7 +119,7 @@ export function showPathBox(p) {
   if (!box) {
     box = document.createElement('div');
     box.id = 'pathbox';
-    box.innerHTML = '<div class="pb-inner"><div class="pb-tip">浏览器不让复制，请手动选中复制：</div><textarea readonly></textarea><button type="button">关闭</button></div>';
+    box.innerHTML = '<div class="pb-inner"><div class="pb-tip">' + L('浏览器不让复制，请手动选中复制：', 'Copying is blocked here; select and copy it yourself:') + '</div><textarea readonly></textarea><button type="button">' + L('关闭', 'Close') + '</button></div>';
     box.querySelector('button').onclick = () => { box.hidden = true; };
     document.body.appendChild(box);
   }

@@ -19,6 +19,6 @@ window.space = {
   ui: { toast() { throw new Error('use the page toast'); }, visible: () => true },
   fn: () => Promise.reject(Object.assign(new Error('no functions here'), { code: 'invalid' })),
 };
-document.title = '素材库 · 全速版';
+
 document.head.insertAdjacentHTML('beforeend', `<style>:root { --background:#ffffff; --foreground:#1a1c1f; --card:#ffffff; --border:#dcdde0; --muted-foreground:#6b6e74; --primary:#2a58c0; --primary-foreground:#fff; --destructive:#b93636; }
 @media (prefers-color-scheme: dark) { :root { --background:#1b1b1b; --foreground:#ecebe7; --card:#252525; --border:#3a3a3a; --muted-foreground:#9c9b97; --primary:#faf9f5; --primary-foreground:#1b1b1b; --destructive:#ff9991; } }</style>`);

@@ -10,8 +10,8 @@ const common = {
   // DRACOLoader builds default decoder URLs from import.meta.url at load time; any base works (never fetched).
   define: { 'import.meta.url': '"https://plugin.invalid/three/examples/jsm/loaders/DRACOLoader.js"' },
 };
-await build({ ...common, entryPoints: ['src/rail.js'], outfile: 'pro.mira/ui/rail.js' });
+await build({ ...common, entryPoints: ['src/rail-entry.js'], outfile: 'pro.mira/ui/rail.js' });
 await build({ ...common, entryPoints: ['src/settings.js'], outfile: 'pro.mira/ui/settings.js' });
-await build({ ...common, entryPoints: ['src/viewer-web.js'], outfile: 'helper/web/viewer.js' });
+await build({ ...common, entryPoints: ['src/viewer-entry.js'], outfile: 'helper/web/viewer.js' });
 await build({ ...common, entryPoints: ['src/library-web.js'], outfile: 'helper/web/library.js' });
 console.log('built pro.mira/ui/rail.js, pro.mira/ui/settings.js, helper/web/viewer.js');

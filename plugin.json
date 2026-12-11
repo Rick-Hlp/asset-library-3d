@@ -29,7 +29,7 @@
         "apps": [
           {
             "id": "assetshelf",
-            "title": "3D assets",
+            "title": "3D Asset Library",
             "titleZh": "3D 素材库",
             "ui": "pro.mira/ui/rail.html",
             "surfaces": [

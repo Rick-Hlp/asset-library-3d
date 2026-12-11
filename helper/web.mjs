@@ -47,7 +47,7 @@ export async function startWeb({ dataDir, webDir, handlers, log }) {
       if (req.method === 'GET' && p === 'list') return json(res, await handlers.list(q('d')));
       if (req.method === 'GET' && p === 'api/asset') {
         const a = handlers.asset(q('id'));
-        return a ? json(res, a) : send(res, 404, '素材库里没有这个模型（先在右栏素材库里刷新一下）');
+        return a ? json(res, a) : send(res, 404, handlers.say ? handlers.say('素材库里没有这个模型（先在右栏素材库里刷新一下）', 'This model is not in the library (refresh the library on the right bar first)') : 'not in the library');
       }
       if (req.method === 'GET' && p === 'api/missing') return json(res, handlers.missing());
       if (req.method === 'POST' && p === 'api/look') return json(res, await handlers.look(await body(req)));

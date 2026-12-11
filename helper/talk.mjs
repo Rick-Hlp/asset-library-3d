@@ -14,9 +14,9 @@ const LIVE = ':not([inert] *):not([hidden] *):not([aria-hidden="true"] *)';
 const CHAT = '[data-chat-field]' + LIVE;
 const SESSION = '[data-composer="input"]' + LIVE;
 const WINDOWS = [undefined, 'channels'];
-const GROUP = '3D 素材库';
 
-export function createTalker(host, log, dataDir) {
+export function createTalker(host, log, dataDir, T = (zh) => zh) {
+  const GROUP = () => T('3D 素材库', '3D Assets');
   const mapFile = path.join(dataDir, 'docs.json');
   let docs = {};
   try { docs = JSON.parse(fs.readFileSync(mapFile, 'utf8')); } catch (_) { /* none yet */ }
@@ -37,8 +37,8 @@ export function createTalker(host, log, dataDir) {
       if (r && r.doc && !r.doc.trashed) checked.add(known.id); else delete docs[key];
     }
     if (docs[key]) return docs[key].id;
-    const r = await call({ type: 'spaceDocCreate', kind: 'file', path: key, folder: group || GROUP }, 'spaceDocDone');
-    if (!r.ok || !r.id) throw Object.assign(new Error('资料库没收下这个文件：' + (r.error || '未知原因')), { code: 'doc_failed' });
+    const r = await call({ type: 'spaceDocCreate', kind: 'file', path: key, folder: group || GROUP() }, 'spaceDocDone');
+    if (!r.ok || !r.id) throw Object.assign(new Error(T('资料库没收下这个文件：', 'The Library did not take this file: ') + (r.error || T('未知原因', 'unknown reason'))), { code: 'doc_failed' });
     docs[key] = { id: r.id, at: Date.now() };
     checked.add(r.id);
     fs.writeFileSync(mapFile, JSON.stringify(docs));
@@ -63,7 +63,7 @@ export function createTalker(host, log, dataDir) {
 
   async function paste(f, args) {
     const r = await host.interact({ action: 'paste', selector: f.sel, ...args }, f.target);
-    if (!r.ok) throw Object.assign(new Error(r.error || '粘贴失败'), { code: 'paste_failed' });
+    if (!r.ok) throw Object.assign(new Error(r.error || T('粘贴失败', 'Paste failed')), { code: 'paste_failed' });
     return r;
   }
 
@@ -73,7 +73,7 @@ export function createTalker(host, log, dataDir) {
     if (!f) return { ok: false, code: 'no_composer' };
     if (f.kind === 'chat') {
       const links = [];
-      for (const [i, file] of files.entries()) links.push('mirasim://doc/' + (await docFor(file, i ? GROUP + '/截图' : GROUP)));
+      for (const [i, file] of files.entries()) links.push('mirasim://doc/' + (await docFor(file, i ? GROUP() + T('/截图', '/Screenshots') : GROUP())));
       await paste(f, { value: ' ' + links.join(' ') + ' ' + (text ? text + ' ' : '') });
     } else {
       await paste(f, { uris: files });
@@ -87,15 +87,15 @@ export function createTalker(host, log, dataDir) {
   // numbers, the screenshot and the raw values — and ONE tag of that page in the composer, so many
   // looks stay short and each tag says which model and which look it is.
   async function lookPage({ file, shot, rows, raw, title }) {
-    const modelId = await docFor(file, GROUP);
-    const shotId = shot ? await docFor(shot, GROUP + '/截图') : null;
-    const md = ['# ' + title, '', '模型：[' + path.basename(file) + '](mirasim://doc/' + modelId + ')', '',
-      '| 项 | 值 |', '|---|---|', ...rows.map(([k, v]) => '| ' + k + ' | ' + v + ' |'), '',
-      ...(shotId ? ['![当前画面](mirasim://doc/' + shotId + ')', ''] : []),
+    const modelId = await docFor(file, GROUP());
+    const shotId = shot ? await docFor(shot, GROUP() + T('/截图', '/Screenshots')) : null;
+    const md = ['# ' + title, '', T('模型：[', 'Model: [') + path.basename(file) + '](mirasim://doc/' + modelId + ')', '',
+      T('| 项 | 值 |', '| Setting | Value |'), '|---|---|', ...rows.map(([k, v]) => '| ' + k + ' | ' + v + ' |'), '',
+      ...(shotId ? ['![' + T('当前画面', 'Current view') + '](mirasim://doc/' + shotId + ')', ''] : []),
       '![' + path.basename(file) + '](mirasim://doc/' + modelId + ')', '',
-      '原始数值（3D 素材库预览里「保存灯光」存的，可直接复用）：', '', '```json', JSON.stringify(raw), '```', ''].join('\n');
-    const r = await call({ type: 'spaceDocCreate', kind: 'page', title, text: md, folder: GROUP + '/灯光方案' }, 'spaceDocDone');
-    if (!r.ok || !r.id) throw Object.assign(new Error('资料库没建成灯光页：' + (r.error || '未知原因')), { code: 'doc_failed' });
+      T('原始数值（3D 素材库预览里「保存灯光」存的，可直接复用）：', 'Raw values (saved by 3D Asset Library \'Save lighting\'; reusable as they are):'), '', '```json', JSON.stringify(raw), '```', ''].join('\n');
+    const r = await call({ type: 'spaceDocCreate', kind: 'page', title, text: md, folder: GROUP() + T('/灯光方案', '/Lighting') }, 'spaceDocDone');
+    if (!r.ok || !r.id) throw Object.assign(new Error(T('资料库没建成灯光页：', 'The Library did not create the lighting page: ') + (r.error || T('未知原因', 'unknown reason'))), { code: 'doc_failed' });
     log('灯光页：' + title + ' → ' + r.id);
     return r.id;
   }

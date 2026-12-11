@@ -1,7 +1,8 @@
 // The right-rail page: the whole 3D asset library beside the conversation. Lists what the local
 // helper found in the folders from the settings, with search, filters, thumbnails and stats;
 // previews any model in 3D; 「去沟通」 puts the model's path into the open conversation's composer.
-import { space, call, CSS, fmtBytes, fmtNum, fmtDims, fmtLen, esc, copyText, toast, showPathBox, ST_LABEL } from './shared.js';
+import { space, call, CSS, fmtBytes, fmtNum, fmtDims, fmtLen, esc, copyText, toast, showPathBox, ST_LABEL, L } from './shared.js';
+import { getLang } from './i18n.js';
 import { request } from './bus.js';
 import { setSource, loadModel, objectStats, renderThumb, disposeObject, createViewer, MODES } from './three-kit.js';
 import { createSettings, loadCfg, FORM_CSS } from './settings-form.js';
@@ -54,17 +55,18 @@ const app = document.createElement('div');
 app.className = 'app';
 app.innerHTML = `
   <div class="head">
-    <div class="row"><h1 id="title">3D 素材库</h1>
-      <button type="button" class="btn" id="refresh" title="重新扫描（每次打开都会自动增量扫描）">刷新</button>
-      <button type="button" class="btn" id="gear" title="设置素材文件夹">设置</button></div>
-    <div class="status muted" id="status">正在连接本机助手…</div>
+    <div class="row"><h1 id="title">${L('3D 素材库', '3D Asset Library')}</h1>
+      <button type="button" class="btn" id="langbtn" title="${L('切换界面语言（Switch to English）', 'Switch language (切换到中文)')}">${L('EN', '中文')}</button>
+      <button type="button" class="btn" id="refresh" title="${L('重新扫描（每次打开都会自动增量扫描）', 'Scan again (every open already scans what changed)')}">${L('刷新', 'Refresh')}</button>
+      <button type="button" class="btn" id="gear" title="${L('设置素材文件夹', 'Choose the asset folders')}">${L('设置', 'Settings')}</button></div>
+    <div class="status muted" id="status">${L('正在连接本机助手…', 'Connecting to the local helper…')}</div>
     <div class="bar" id="bar" hidden><i></i></div>
     <div class="row">
-      <input type="search" id="q" placeholder="搜索名称或路径">
-      <select id="lib" title="文件夹" hidden></select>
-      <select id="fmt" title="格式"><option value="">全部格式</option><option value="glb">GLB</option><option value="gltf">glTF</option><option value="fbx">FBX</option><option value="obj">OBJ</option></select>
-      <select id="sort" title="排序"><option value="name">按名称</option><option value="tris">按面数</option><option value="size">按大小</option><option value="time">按修改时间</option></select>
-      <button type="button" class="btn" id="hid" aria-pressed="false" title="显示被藏起来的重复文件、旧版本和中间件">已隐藏</button>
+      <input type="search" id="q" placeholder="${L('搜索名称或路径', 'Search names or paths')}">
+      <select id="lib" title="${L('文件夹', 'Folder')}" hidden></select>
+      <select id="fmt" title="${L('格式', 'Format')}"><option value="">${L('全部格式', 'All formats')}</option><option value="glb">GLB</option><option value="gltf">glTF</option><option value="fbx">FBX</option><option value="obj">OBJ</option></select>
+      <select id="sort" title="${L('排序', 'Sort')}"><option value="name">${L('按名称', 'By name')}</option><option value="tris">${L('按面数', 'By triangles')}</option><option value="size">${L('按大小', 'By size')}</option><option value="time">${L('按修改时间', 'By date')}</option></select>
+      <button type="button" class="btn" id="hid" aria-pressed="false" title="${L('显示被藏起来的文件', 'Show the hidden files')}">${L('已隐藏', 'Hidden')}</button>
     </div>
   </div>
   <div class="banner" id="banner" hidden></div>
@@ -92,9 +94,9 @@ function buildGroups() {
 }
 const variantsOf = (a) => (a.st && a.st !== 'ok' ? [a] : groupsOf.get(a.g || a.id) || [a]);
 function variantLabel(v, list) {
-  const faces = v.tr === 0 && v.an ? '只有动画' : v.tr != null ? fmtNum(v.tr) + ' 面' : v.e.toUpperCase();
+  const faces = v.tr === 0 && v.an ? L('只有动画', 'animation only') : v.tr != null ? fmtNum(v.tr) + L(' 面', ' tris') : v.e.toUpperCase();
   const i = list.indexOf(v);
-  const mark = i === 0 && list.length > 1 && (list[1].tr || 0) < (v.tr || 0) ? '（最高）' : i === list.length - 1 && list.length > 1 && (list[i - 1].tr || 0) > (v.tr || 0) && v.tr ? '（最低）' : '';
+  const mark = i === 0 && list.length > 1 && (list[1].tr || 0) < (v.tr || 0) ? L('（最高）', ' (highest)') : i === list.length - 1 && list.length > 1 && (list[i - 1].tr || 0) > (v.tr || 0) && v.tr ? L('（最低）', ' (lowest)') : '';
   return faces + mark + ' · ' + v.n;
 }
 const thumbs = new Map(); // content hash -> data URL
@@ -118,13 +120,16 @@ export const INSTALL_CMD = {
   win: '$p=(Get-ChildItem "$env:USERPROFILE\\.mirasim\\plugins\\cache\\*\\asset-library-3d\\*" -Directory | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\\Programs\\Mira\\Mira.exe" "$p\\helper\\install.mjs"',
 };
 const isWin = /win/i.test(navigator.platform || '') || /Windows/i.test(navigator.userAgent || '');
-const HELPER_HOWTO = () => `<b>还差一步：装「本机助手」</b>（只需一次，之后开机自动运行）
+const HELPER_HOWTO = () => L(`<b>还差一步：装「本机助手」</b>（只需一次，之后开机自动运行）
   <div style="margin-top:4px">任选一种：</div>
   <div style="margin-top:4px">① 对 Mira 里的智能体说「<b>帮我装 3D 素材库的本机助手</b>」，它会照插件附带的说明代装。</div>
-  <div style="margin-top:4px">② 自己装：打开${isWin ? ' PowerShell' : '「终端」'}，粘贴这一行回车：</div>
+  <div style="margin-top:4px">② 自己装：打开${isWin ? ' PowerShell' : '「终端」'}，粘贴这一行回车：</div>`, `<b>One more step: install the local helper</b> (once; it then starts at login)
+  <div style="margin-top:4px">Either:</div>
+  <div style="margin-top:4px">① Ask an agent in Mira: “<b>install the 3D Asset Library local helper</b>” — the skill that ships with the plugin tells it how.</div>
+  <div style="margin-top:4px">② Do it yourself: open ${isWin ? 'PowerShell' : 'Terminal'}, paste this line and press Enter:</div>`) + `
   <pre style="white-space:pre-wrap;word-break:break-all;margin:4px 0;padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--foreground,#000) 7%,transparent);font:11.5px ui-monospace,Menlo,monospace">${esc(isWin ? INSTALL_CMD.win : INSTALL_CMD.mac)}</pre>
-  <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn primary" id="copycmd">复制命令</button><button type="button" class="btn" id="retry">装好了，再试一次</button></div>
-  <div class="muted" style="margin-top:6px;font-size:11.5px;line-height:1.5">为什么要它：Mira 插件运行在沙盒里，而素材在你电脑的磁盘上——插件既读不到本机文件，也不能往输入框里放标签，只能靠这个小服务来做。它只在本机运行、只读你在设置里列出的文件夹，不改任何文件；源码随插件公开（<code>helper/</code> 目录），可以自己查看。Mira 官方开放对应接口后会去掉它。</div>`;
+  <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn primary" id="copycmd">${L('复制命令', 'Copy command')}</button><button type="button" class="btn" id="retry">${L('装好了，再试一次', 'Installed — try again')}</button></div>
+  <div class="muted" style="margin-top:6px;font-size:11.5px;line-height:1.5">${L('为什么要它：Mira 插件运行在沙盒里，而素材在你电脑的磁盘上——插件既读不到本机文件，也不能往输入框里放标签，只能靠这个小服务来做。它只在本机运行、只读你在设置里列出的文件夹，不改任何文件；源码随插件公开（<code>helper/</code> 目录），可以自己查看。Mira 官方开放对应接口后会去掉它。', 'Why it is needed: Mira plugins run in a sandbox while your assets sit on your disk, so the plugin can neither read local files nor put tags into the composer. This small service does both. It runs on this computer only, reads only the folders listed in the settings and changes no file; its source ships with the plugin (the <code>helper/</code> folder) for you to read. It goes away once Mira opens matching interfaces to plugins.')}</div>`;
 
 // ---------- the list ----------
 
@@ -151,15 +156,15 @@ function libName(a) {
 
 function reason(a) {
   if (!a.st || a.st === 'ok') return '';
-  if (a.st === 'dup') return '重复：和「' + ((byId.get(a.of) || {}).n || '另一个文件') + '」内容一样';
-  if (a.st === 'old') return '旧版本：保留的是「' + ((byId.get(a.of) || {}).r || '新版本') + '」';
+  if (a.st === 'dup') return L('重复：和「' + ((byId.get(a.of) || {}).n || '另一个文件') + '」内容一样', 'Duplicate: same bytes as “' + ((byId.get(a.of) || {}).n || 'another file') + '”');
+  if (a.st === 'old') return L('旧版本：保留的是「' + ((byId.get(a.of) || {}).r || '新版本') + '」', 'Old version: kept “' + ((byId.get(a.of) || {}).r || 'the newer one') + '”');
   return a.x || ST_LABEL[a.st] || a.st;
 }
 
 function cardStats(a) {
   const s = [a.e.toUpperCase()];
-  if (a.tr === 0 && a.an) s.push('只有动画');
-  else if (a.tr != null) s.push(fmtNum(a.tr) + ' 面');
+  if (a.tr === 0 && a.an) s.push(L('只有动画', 'animation only'));
+  else if (a.tr != null) s.push(fmtNum(a.tr) + L(' 面', ' tris'));
   if (a.d) s.push(fmtLen(Math.max(...a.d)));
   s.push(fmtBytes(a.s));
   return s.join(' · ');
@@ -175,16 +180,16 @@ function card(first) {
   if (a.h) el.dataset.h = a.h;
   el.draggable = true;
   const th = thumbs.get(a.h);
-  const tag = a.st && a.st !== 'ok' ? ST_LABEL[a.st] : list.length > 1 ? list.length + ' 个版本' : '';
+  const tag = a.st && a.st !== 'ok' ? ST_LABEL[a.st] : list.length > 1 ? list.length + L(' 个版本', ' versions') : '';
   const dir = a.r.includes('/') ? a.r.slice(0, a.r.lastIndexOf('/')) : '';
   el.innerHTML = `
-    <div class="thumb" title="点开 3D 预览">${th ? `<img alt="" src="${th}">` : `<span class="ext">${esc(a.e.toUpperCase())}</span>`}${tag ? `<span class="tag" title="${esc(a.st && a.st !== 'ok' ? reason(a) : '名字相近的几份文件（比如高面和减面），都保留着，下面切换')}">${esc(tag)}</span>` : ''}</div>
+    <div class="thumb" title="${L('点开 3D 预览', 'Open the 3D preview')}">${th ? `<img alt="" src="${th}">` : `<span class="ext">${esc(a.e.toUpperCase())}</span>`}${tag ? `<span class="tag" title="${esc(a.st && a.st !== 'ok' ? reason(a) : L('名字相近的几份文件（比如高面和减面），都保留着，下面切换', 'Files with related names (such as high and low poly), all kept; switch below'))}">${esc(tag)}</span>` : ''}</div>
     <div class="info">
       <div class="name" title="${esc(a.n)}">${esc(a.n)}</div>
-      ${list.length > 1 ? `<select class="vsel" title="切换这一组里的版本：都保留着，按面数从高到低">${list.map((v) => `<option value="${esc(v.id)}"${v === a ? ' selected' : ''}>${esc(variantLabel(v, list))}</option>`).join('')}</select>` : ''}
+      ${list.length > 1 ? `<select class="vsel" title="${L('切换这一组里的版本：都保留着，按面数从高到低', 'Switch between the versions of this asset: all kept, most triangles first')}">${list.map((v) => `<option value="${esc(v.id)}"${v === a ? ' selected' : ''}>${esc(variantLabel(v, list))}</option>`).join('')}</select>` : ''}
       <div class="meta" data-stats>${esc(cardStats(a))}</div>
       <div class="where" title="${esc(a.dp)}">${esc(libName(a) + (dir ? ' / ' + dir : ''))}</div>
-      <div class="acts"><button type="button" class="btn primary" data-act="talk" title="把这个模型作为标签放进左边当前会话的输入框，不发送">去沟通</button><button type="button" class="btn" data-act="open">预览</button></div>
+      <div class="acts"><button type="button" class="btn primary" data-act="talk" title="${L('把这个模型作为标签放进左边当前会话的输入框，不发送', 'Put this model as a tag into the composer of the conversation on the left, without sending')}">${L('去沟通', 'Talk')}</button><button type="button" class="btn" data-act="open">${L('预览', 'Preview')}</button></div>
     </div>`;
   el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', a.dp); e.dataTransfer.effectAllowed = 'copy'; });
   el.querySelector('[data-act="talk"]').onclick = (e) => goTalk(a, e.currentTarget);
@@ -215,7 +220,7 @@ function apply() {
   const hid = $('hid').getAttribute('aria-pressed') === 'true';
   const sort = SORTS[$('sort').value] || SORTS.name;
   const hiddenN = index.assets.filter((a) => a.st && a.st !== 'ok').length;
-  $('hid').textContent = '已隐藏 ' + hiddenN;
+  $('hid').textContent = L('已隐藏 ', 'Hidden ') + hiddenN;
   // One card per variant group (its first, most-faces variant stands for it); hidden files, when
   // shown, are cards of their own.
   const match = (a) => (!fmt || a.e === fmt) && (lib === '' || String(a.L) === lib) &&
@@ -230,7 +235,7 @@ function apply() {
   if (!view.length) {
     const e = document.createElement('div');
     e.className = 'empty';
-    e.textContent = index.assets.length ? '没有符合条件的素材' : helperOk ? '这些文件夹里还没有 GLB / glTF / FBX / OBJ 模型' : '';
+    e.textContent = index.assets.length ? L('没有符合条件的素材', 'No asset matches') : helperOk ? L('这些文件夹里还没有 GLB / glTF / FBX / OBJ 模型', 'These folders hold no GLB / glTF / FBX / OBJ model yet') : '';
     grid.insertBefore(e, more);
     return;
   }
@@ -297,13 +302,13 @@ async function goTalk(a, btn) {
   if (btn) btn.disabled = true;
   try {
     const r = await request('talk', { id: a.id }, { timeout: 5000, work: 30000 });
-    if (r && r.ok) { toast('已把「' + a.n + '」作为标签放进左边的输入框，补充几句再发送'); return; }
+    if (r && r.ok) { toast(L('已把「' + a.n + '」作为标签放进左边的输入框，补充几句再发送', '“' + a.n + '” is in the composer on the left as a tag; add a few words and send')); return; }
     const copied = await copyText(a.dp);
-    toast(copied ? '没找到左边打开的会话输入框；路径已复制，到输入框里粘贴' : '没找到左边打开的会话输入框');
+    toast(copied ? L('没找到左边打开的会话输入框；路径已复制，到输入框里粘贴', 'No open conversation composer found; the path is copied, paste it there') : L('没找到左边打开的会话输入框', 'No open conversation composer found'));
     if (!copied) showPathBox(a.dp);
   } catch (e) {
     const copied = await copyText(a.dp);
-    toast((e.message || '本机助手没应答') + (copied ? '；路径已复制，到输入框里粘贴' : ''));
+    toast((e.message || L('本机助手没应答', 'The local helper is not answering')) + (copied ? L('；路径已复制，到输入框里粘贴', '; the path is copied, paste it into the composer') : ''));
     if (!copied) showPathBox(a.dp);
   } finally {
     if (btn) btn.disabled = false;
@@ -315,7 +320,7 @@ async function goTalk(a, btn) {
 async function preview(a) {
   try {
     await request('open', { id: a.id }, { timeout: 5000, work: 15000 });
-    toast('在旁边的浏览器标签里打开了「' + a.n + '」');
+    toast(L('在旁边的浏览器标签里打开了「' + a.n + '」', 'Opened “' + a.n + '” in the browser tab beside you'));
   } catch (e) {
     console.warn('open in browser tab failed', e);
     openPreview(a);
@@ -330,27 +335,32 @@ async function scan() {
   scanning = true;
   $('refresh').disabled = true;
   const t0 = Date.now();
-  setStatus('正在扫描 ' + cfg.folders.filter((f) => f.on !== false).length + ' 个文件夹…', null);
+  setStatus(L('正在扫描 ', 'Scanning ') + cfg.folders.filter((f) => f.on !== false).length + L(' 个文件夹…', ' folders…'), null);
   try {
-    const res = await request('index', { cfg }, { timeout: 8000, work: 600000, onProgress: (d, t, text) => text && setStatus('正在扫描… ' + text) });
+    const res = await request('index', { cfg }, { timeout: 8000, work: 600000, onProgress: (d, t, text) => text && setStatus(L('正在扫描… ', 'Scanning… ') + text) });
     index = res;
     byId = new Map(res.assets.map((a) => [a.id, a]));
     buildGroups();
     const libSel = $('lib');
     const keep = libSel.value;
-    libSel.innerHTML = '<option value="">全部文件夹</option>' + res.libs.map((l) => `<option value="${l.i}">${esc(l.name)}</option>`).join('');
+    libSel.innerHTML = '<option value="">' + L('全部文件夹', 'All folders') + '</option>' + res.libs.map((l) => `<option value="${l.i}">${esc(l.name)}</option>`).join('');
     libSel.value = keep;
     libSel.hidden = res.libs.length < 2;
     const ok = res.assets.filter((a) => a.st === 'ok').length;
     const bad = res.libs.filter((l) => l.err);
     const multi = [...groupsOf.values()].filter((l) => l.length > 1).length;
-    setStatus('共 ' + groupsOf.size + ' 个素材、' + ok + ' 个文件' + (multi ? '（' + multi + ' 个素材有多个版本，卡片上切换）' : '') +
-      (res.assets.length > ok ? '，另有 ' + (res.assets.length - ok) + ' 个' + (cfg && cfg.nameRules ? '重复或按名字规则' : '内容完全相同的副本') + '已隐藏' : '') +
-      ' · 扫描 ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒，' + (res.changed ? '新增或改动 ' + res.changed + ' 个' : '没有变化') + (res.cut ? ' · 文件太多，只收了前 30000 个' : ''));
+    const hiddenN = res.assets.length - ok;
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    setStatus(L('共 ' + groupsOf.size + ' 个素材、' + ok + ' 个文件' + (multi ? '（' + multi + ' 个素材有多个版本，卡片上切换）' : '') +
+      (hiddenN ? '，另有 ' + hiddenN + ' 个' + (cfg && cfg.nameRules ? '重复或按名字规则' : '内容完全相同的副本') + '已隐藏' : '') +
+      ' · 扫描 ' + secs + ' 秒，' + (res.changed ? '新增或改动 ' + res.changed + ' 个' : '没有变化') + (res.cut ? ' · 文件太多，只收了前 30000 个' : ''),
+      groupsOf.size + ' assets, ' + ok + ' files' + (multi ? ' (' + multi + ' assets have several versions, switch on the card)' : '') +
+      (hiddenN ? '; ' + hiddenN + (cfg && cfg.nameRules ? ' copies or name-rule matches' : ' byte-identical copies') + ' hidden' : '') +
+      ' · scanned in ' + secs + ' s, ' + (res.changed ? res.changed + ' new or changed' : 'nothing changed') + (res.cut ? ' · too many files, only the first 30000 kept' : '')));
     banner(bad.length ? bad.map((l) => esc(l.name) + '：' + esc(l.err) + '（<code>' + esc(l.path) + '</code>）').join('<br>') : '');
     apply();
   } catch (e) {
-    setStatus('扫描没完成：' + (e.message || e));
+    setStatus(L('扫描没完成：', 'The scan did not finish: ') + (e.message || e));
     if (e.code === 'no_helper') { helperOk = false; showHelperMissing(); }
   } finally {
     scanning = false;
@@ -366,7 +376,7 @@ function showHelperMissing() {
   const c = document.getElementById('copycmd');
   if (c) c.onclick = async () => {
     const cmd = isWin ? INSTALL_CMD.win : INSTALL_CMD.mac;
-    if (await copyText(cmd)) toast('已复制，粘到' + (isWin ? ' PowerShell' : '终端') + '里回车'); else showPathBox(cmd);
+    if (await copyText(cmd)) toast(L('已复制，粘到' + (isWin ? ' PowerShell' : '终端') + '里回车', 'Copied — paste it into ' + (isWin ? 'PowerShell' : 'Terminal') + ' and press Enter')); else showPathBox(cmd);
   };
 }
 
@@ -378,14 +388,19 @@ drawer.hidden = true;
 document.body.appendChild(drawer);
 function openSettings() {
   drawer.hidden = false;
-  drawer.innerHTML = '<div class="dh"><b>设置</b><button type="button" class="btn" id="dclose">关闭</button></div><div id="dform"></div>';
+  drawer.innerHTML = '<div class="dh"><b>' + L('设置', 'Settings') + '</b><button type="button" class="btn" id="dclose">' + L('关闭', 'Close') + '</button></div><div id="dform"></div>';
   drawer.querySelector('#dclose').onclick = () => { drawer.hidden = true; };
   createSettings({
     mount: drawer.querySelector('#dform'),
     cfg: cfg || { folders: [] },
     libs: index.libs,
     onCancel: () => { drawer.hidden = true; },
-    onSave: (saved) => { cfg = saved; drawer.hidden = true; scan(); },
+    onSave: async (saved) => {
+      cfg = saved;
+      drawer.hidden = true;
+      if ((saved.lang || 'auto') !== langPref) { await setLangPref(saved.lang || 'auto'); return; }
+      scan();
+    },
   });
 }
 $('gear').onclick = openSettings;
@@ -398,9 +413,9 @@ pv.className = 'detail';
 pv.hidden = true;
 pv.innerHTML = `
   <div class="pv-top">
-    <button type="button" class="btn" id="pv-back">← 返回</button>
+    <button type="button" class="btn" id="pv-back">${L('← 返回', '← Back')}</button>
     <span class="t" id="pv-title"></span>
-    <button type="button" class="btn primary" id="pv-talk" title="把这个模型的完整路径放进左边当前会话的输入框，不发送">去沟通</button>
+    <button type="button" class="btn primary" id="pv-talk" title="${L('把这个模型作为标签放进左边当前会话的输入框，不发送', 'Put this model as a tag into the composer on the left, without sending')}">${L('去沟通', 'Talk')}</button>
   </div>
   <div class="pv-body">
     <div class="pv-stage" id="pv-stage"></div>
@@ -408,17 +423,17 @@ pv.innerHTML = `
       <div class="grp" id="pv-modes"></div>
       <div class="grp">
         <select id="pv-clip" class="btn" hidden></select>
-        <button type="button" class="btn" id="pv-reset">重置视角</button>
-        <button type="button" class="btn" id="pv-rot" aria-pressed="false">自动旋转</button>
-        <button type="button" class="btn" id="pv-grid" aria-pressed="true">网格</button>
-        <button type="button" class="btn" id="pv-lightbtn" aria-pressed="false">灯光</button>
-        <button type="button" class="btn" id="pv-infobtn" aria-pressed="true">信息</button>
+        <button type="button" class="btn" id="pv-reset">${L('重置视角', 'Reset view')}</button>
+        <button type="button" class="btn" id="pv-rot" aria-pressed="false">${L('自动旋转', 'Auto-rotate')}</button>
+        <button type="button" class="btn" id="pv-grid" aria-pressed="true">${L('网格', 'Grid')}</button>
+        <button type="button" class="btn" id="pv-lightbtn" aria-pressed="false">${L('灯光', 'Lights')}</button>
+        <button type="button" class="btn" id="pv-infobtn" aria-pressed="true">${L('信息', 'Info')}</button>
       </div>
       <div class="pv-light" id="pv-light" hidden>
-        <label for="pv-li">亮度</label><input id="pv-li" type="range" min="0" max="5" step="0.1" value="1.6">
-        <label for="pv-la">方向</label><input id="pv-la" type="range" min="0" max="360" step="5" value="35">
-        <label for="pv-le">高度</label><input id="pv-le" type="range" min="5" max="90" step="5" value="50">
-        <label for="pv-ev">环境光</label><input id="pv-ev" type="range" min="0" max="3" step="0.1" value="1">
+        <label for="pv-li">${L('亮度', 'Intensity')}</label><input id="pv-li" type="range" min="0" max="5" step="0.1" value="1.6">
+        <label for="pv-la">${L('方向', 'Direction')}</label><input id="pv-la" type="range" min="0" max="360" step="5" value="35">
+        <label for="pv-le">${L('高度', 'Height')}</label><input id="pv-le" type="range" min="5" max="90" step="5" value="50">
+        <label for="pv-ev">${L('环境光', 'Ambient')}</label><input id="pv-ev" type="range" min="0" max="3" step="0.1" value="1">
       </div>
     </div>
     <div class="pv-info" id="pv-info"></div>
@@ -468,18 +483,18 @@ function maps(object) {
 
 function infoTable(a, cell, mp) {
   const rows = [
-    ['路径', a.dp],
-    ['文件夹', libName(a)],
-    ['格式', a.e.toUpperCase() + ' · ' + fmtBytes(a.s)],
-    ['三角面', fmtNum(a.tr)],
-    ['顶点', fmtNum(a.ve)],
-    ['网格 / 材质', (a.me ?? '—') + ' / ' + (a.ma ?? '—')],
-    ['贴图', a.tx == null ? '—' : a.tx + (a.mt ? '（最大 ' + a.mt + 'px）' : '')],
+    [L('路径', 'Path'), a.dp],
+    [L('文件夹', 'Folder'), libName(a)],
+    [L('格式', 'Format'), a.e.toUpperCase() + ' · ' + fmtBytes(a.s)],
+    [L('三角面', 'Triangles'), fmtNum(a.tr)],
+    [L('顶点', 'Vertices'), fmtNum(a.ve)],
+    [L('网格 / 材质', 'Meshes / materials'), (a.me ?? '—') + ' / ' + (a.ma ?? '—')],
+    [L('贴图', 'Textures'), a.tx == null ? '—' : a.tx + (a.mt ? L('（最大 ', ' (largest ') + a.mt + L('px）', 'px)') : '')],
   ];
-  if (mp) rows.push(['用上的贴图', (mp.color ? '颜色贴图 ' + mp.color + ' 处' : '无颜色贴图') + ' · ' + (mp.normal ? '法线贴图 ' + mp.normal + ' 处' : '无法线贴图')]);
-  rows.push(['动画', a.an ?? '—'], ['尺寸 X×Y×Z', fmtDims(a.d)]);
-  if (cell) rows.push(['网格 1 格', fmtLen(cell)]);
-  if (a.st && a.st !== 'ok') rows.push(['为什么隐藏', reason(a)]);
+  if (mp) rows.push([L('用上的贴图', 'Maps in use'), (mp.color ? L('颜色贴图 ', 'colour ') + mp.color + L(' 处', '') : L('无颜色贴图', 'no colour map')) + ' · ' + (mp.normal ? L('法线贴图 ', 'normal ') + mp.normal + L(' 处', '') : L('无法线贴图', 'no normal map'))]);
+  rows.push([L('动画', 'Animations'), a.an ?? '—'], [L('尺寸 X×Y×Z', 'Size X×Y×Z'), fmtDims(a.d)]);
+  if (cell) rows.push([L('网格 1 格', 'Grid cell'), fmtLen(cell)]);
+  if (a.st && a.st !== 'ok') rows.push([L('为什么隐藏', 'Why hidden'), reason(a)]);
   return '<table>' + rows.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join('') + '</table>';
 }
 
@@ -496,12 +511,12 @@ async function openPreview(a) {
   const load = q('pv-load');
   load.hidden = false;
   load.className = 'pv-load';
-  load.textContent = '正在读取 ' + a.n + '…';
+  load.textContent = L('正在读取 ', 'Reading ') + a.n + '…';
   q('pv-clip').hidden = true;
   try {
-    const m = await loadModel(a.p, (d, t) => { if (token === loadToken && t) load.textContent = '正在读取 ' + fmtBytes(d) + ' / ' + fmtBytes(t); });
+    const m = await loadModel(a.p, (d, t) => { if (token === loadToken && t) load.textContent = L('正在读取 ', 'Reading ') + fmtBytes(d) + ' / ' + fmtBytes(t); });
     if (token !== loadToken) { disposeObject(m.object); m.revoke(); return; }
-    load.textContent = '正在显示…';
+    load.textContent = L('正在显示…', 'Drawing…');
     const st = objectStats(m.object, m.animations);
     Object.assign(a, fill(a, st));
     const cell = viewer.show(m.object, m.animations);
@@ -510,7 +525,7 @@ async function openPreview(a) {
     q('pv-info').innerHTML = infoTable(a, cell, maps(m.object));
     const clip = q('pv-clip');
     if (m.animations.length) {
-      clip.innerHTML = '<option value="-1">不播放动画</option>' + m.animations.map((c, i) => `<option value="${i}">${esc(c.name || '动画 ' + (i + 1))}</option>`).join('');
+      clip.innerHTML = '<option value="-1">' + L('不播放动画', 'No animation') + '</option>' + m.animations.map((c, i) => `<option value="${i}">${esc(c.name || L('动画 ', 'Animation ') + (i + 1))}</option>`).join('');
       clip.value = '0';
       clip.hidden = false;
       clip.onchange = () => viewer.animations(m.animations, Number(clip.value));
@@ -530,7 +545,7 @@ async function openPreview(a) {
     if (token !== loadToken) return;
     console.error(e);
     load.className = 'pv-load err';
-    load.textContent = '打不开这个模型：' + (e.message || e);
+    load.textContent = L('打不开这个模型：', 'Cannot open this model: ') + (e.message || e);
   }
 }
 
@@ -546,9 +561,10 @@ function closePreview() {
 
 async function boot() {
   banner('');
-  setStatus('正在连接本机助手…');
+  setStatus(L('正在连接本机助手…', 'Connecting to the local helper…'));
   try {
-    const ping = await request('ping', {}, { timeout: 6000 });
+    const ping = firstPing || (await request('ping', {}, { timeout: 6000 }));
+    firstPing = null;
     helperOk = true;
     defaults = ping.defaults;
   } catch (e) {
@@ -559,13 +575,24 @@ async function boot() {
   }
   cfg = await loadCfg(defaults);
   if (!cfg.folders.length) {
-    setStatus('还没设置素材文件夹');
+    setStatus(L('还没设置素材文件夹', 'No asset folder set yet'));
     apply();
     openSettings();
     return;
   }
   await scan();
 }
+
+// ---------- language: Mira's own (the helper reads it) unless the person picked one ----------
+
+let firstPing = window.__ASSET_PING__ || null;
+let langPref = (firstPing && firstPing.langPref) || 'auto';
+async function setLangPref(pref) {
+  try { await request('setLang', { pref }, { timeout: 5000 }); } catch (_) { /* without the helper: this page only */ }
+  try { sessionStorage.setItem('asset-lib-lang', pref); } catch (_) { /* sandbox */ }
+  location.reload();
+}
+$('langbtn').onclick = () => setLangPref(getLang() === 'en' ? 'zh' : 'en');
 
 // Keeps the helper answering quickly while this page is open (it slows down when nobody asks).
 setInterval(() => { if (helperOk && document.visibilityState !== 'hidden') request('ping', {}, { timeout: 6000 }).catch(() => {}); }, 120000);

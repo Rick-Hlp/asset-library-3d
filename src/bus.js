@@ -2,7 +2,7 @@
 // The page's side of the storage bus to the local helper (helper/asset-helper.mjs).
 // A request is a storage key q.<id>; the helper answers in r.<id>, inline or as numbered chunks
 // in reused slots c.<id>.<slot> that the page acknowledges in a.<id>.
-import { space, call } from './shared.js';
+import { space, call, L } from './shared.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -57,7 +57,7 @@ export async function request(op, args, opts = {}) {
   if (web) {
     if (op === 'file') {
       const r = await fetch(web.base + 'file?p=' + encodeURIComponent(args.p));
-      if (!r.ok) throw new BusError('error', (await r.text()) || '读不了这个文件');
+      if (!r.ok) throw new BusError('error', (await r.text()) || L('读不了这个文件', 'Cannot read this file'));
       return { bytes: new Uint8Array(await r.arrayBuffer()), meta: {} };
     }
     try { return await web.post('api/op', { op, args: args || {} }); } catch (e) { throw new BusError(e.code || 'error', e.message); }
@@ -78,15 +78,15 @@ export async function request(op, args, opts = {}) {
     // A request the helper has not picked up in time: nobody is answering.
     if (Date.now() - t0 > timeout && !p) {
       const left = await call(() => space.storage.get('q.' + id));
-      if (left) { await call(() => space.storage.remove('q.' + id)).catch(() => {}); throw new BusError('no_helper', '本机助手没有应答'); }
-      if (Date.now() - t0 > timeout + (opts.work || 180000)) throw new BusError('timeout', '本机助手处理超时');
+      if (left) { await call(() => space.storage.remove('q.' + id)).catch(() => {}); throw new BusError('no_helper', L('本机助手没有应答', 'The local helper is not answering')); }
+      if (Date.now() - t0 > timeout + (opts.work || 180000)) throw new BusError('timeout', L('本机助手处理超时', 'The local helper took too long'));
     }
     await sleep(wait);
     wait = Math.min(400, wait + 40);
   }
   if (!r.ok) {
     call(() => space.storage.remove('r.' + id)).catch(() => {});
-    throw new BusError(r.code || 'error', r.err || '本机助手出错');
+    throw new BusError(r.code || 'error', r.err || L('本机助手出错', 'The local helper failed'));
   }
   let bytes;
   if (r.inline != null) {
@@ -114,7 +114,7 @@ export async function request(op, args, opts = {}) {
         idle = 0;
         if (opts.onProgress) opts.onProgress(Math.min(r.size, Math.round(r.size * got / n)), r.size);
       } else {
-        if (++idle > 300) throw new BusError('timeout', '传输中断');
+        if (++idle > 300) throw new BusError('timeout', L('传输中断', 'The transfer stopped'));
         await sleep(Math.min(400, 80 + idle * 20));
       }
     }

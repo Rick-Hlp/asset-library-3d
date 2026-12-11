@@ -11,6 +11,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import DRACO_JS from './gen/draco.js';
 import { extOf } from './rules.js';
+import { L } from './i18n.js';
 
 // Where model bytes come from: the page sets this to the local helper (src/bus.js).
 // source.readAll(path, onProgress) -> ArrayBuffer; source.list(dir) -> { entries: [{ name, kind, size }] }
@@ -218,7 +219,7 @@ export async function loadModel(rel, onProgress, { textures = true } = {}) {
     await manager.idle();
     return { object, animations: [], revoke };
   }
-  throw new Error('不支持的格式 ' + ext);
+  throw new Error(L('不支持的格式 ', 'Unsupported format ') + ext);
 }
 
 // ---------- stats from a loaded object ----------
@@ -348,28 +349,28 @@ export async function renderThumb(object, px = 128) {
 // ---------- the interactive viewer ----------
 
 export const MODES = [
-  { id: 'tex', label: '带贴图' },
-  { id: 'clay', label: '白模' },
-  { id: 'wire', label: '线框' },
-  { id: 'normal', label: '法线' },
+  { id: 'tex', get label() { return L('带贴图', 'Textured'); } },
+  { id: 'clay', get label() { return L('白模', 'Clay'); } },
+  { id: 'wire', get label() { return L('线框', 'Wireframe'); } },
+  { id: 'normal', get label() { return L('法线', 'Normals'); } },
 ];
 
 export const BACKGROUNDS = [
-  { id: 'none', label: '透明', color: null },
-  { id: 'dark', label: '深灰', color: 0x2b2d31 },
-  { id: 'mid', label: '中灰', color: 0x7a7d82 },
-  { id: 'light', label: '浅灰', color: 0xe4e5e7 },
-  { id: 'white', label: '白', color: 0xffffff },
-  { id: 'black', label: '黑', color: 0x000000 },
+  { id: 'none', get label() { return L('透明', 'Clear'); }, color: null },
+  { id: 'dark', get label() { return L('深灰', 'Dark'); }, color: 0x2b2d31 },
+  { id: 'mid', get label() { return L('中灰', 'Grey'); }, color: 0x7a7d82 },
+  { id: 'light', get label() { return L('浅灰', 'Light'); }, color: 0xe4e5e7 },
+  { id: 'white', get label() { return L('白', 'White'); }, color: 0xffffff },
+  { id: 'black', get label() { return L('黑', 'Black'); }, color: 0x000000 },
 ];
 
 export const VIEWS = [
-  { id: 'iso', label: '斜 45°', dir: [1, 0.7, 1] },
-  { id: 'front', label: '正面', dir: [0, 0, 1] },
-  { id: 'back', label: '背面', dir: [0, 0, -1] },
-  { id: 'left', label: '左侧', dir: [-1, 0, 0] },
-  { id: 'right', label: '右侧', dir: [1, 0, 0] },
-  { id: 'top', label: '顶视', dir: [0, 1, 0.0001] },
+  { id: 'iso', get label() { return L('斜 45°', '45°'); }, dir: [1, 0.7, 1] },
+  { id: 'front', get label() { return L('正面', 'Front'); }, dir: [0, 0, 1] },
+  { id: 'back', get label() { return L('背面', 'Back'); }, dir: [0, 0, -1] },
+  { id: 'left', get label() { return L('左侧', 'Left'); }, dir: [-1, 0, 0] },
+  { id: 'right', get label() { return L('右侧', 'Right'); }, dir: [1, 0, 0] },
+  { id: 'top', get label() { return L('顶视', 'Top'); }, dir: [0, 1, 0.0001] },
 ];
 
 export const DEFAULT_LOOK = { intensity: 1.6, azimuth: 35, elevation: 50, env: 1, exposure: 1, mode: 'tex', bg: 'none', shadow: true, grid: true, fov: 45, wireOver: false, bbox: false };

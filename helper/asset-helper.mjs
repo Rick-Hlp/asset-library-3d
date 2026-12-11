@@ -59,6 +59,20 @@ function writeJson(f, v) { const t = f + '.tmp'; fs.writeFileSync(t, JSON.string
 
 // config.json (optional, made by install.mjs): { defaults: { folders: [{ path, name }] }, seeds: [{ meta, thumbs }] }
 const CONFIG = readJson(path.join(DATA, 'config.json'), {});
+
+// ---------- language: the person's pick, else Mira's interface language ----------
+const langFile = path.join(DATA, 'lang.json');
+let langPref = (readJson(langFile, {}).pref) || 'auto';
+let miraLocale = null, localeAt = 0;
+async function refreshLocale() {
+  if (Date.now() - localeAt < 15000 || !host.connected) return;
+  localeAt = Date.now();
+  const r = await host.interact({ action: 'ui', command: 'ui.state' }).catch(() => null);
+  if (r && r.ok && r.data && r.data.locale) miraLocale = r.data.locale;
+}
+const lang = () => (langPref === 'zh' || langPref === 'en' ? langPref : String(miraLocale || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+export const T = (zh, en) => (lang() === 'en' ? en : zh);
+const fail = (code, zh, en) => Object.assign(new Error(T(zh, en)), { code });
 const cacheFile = path.join(DATA, 'index-cache.json');
 const cache = new Map(Object.entries(readJson(cacheFile, {})));
 const indexFile = path.join(DATA, 'index.json');
@@ -115,19 +129,26 @@ function within(p) {
 async function readable(p) {
   const abs = path.resolve(String(p || ''));
   const ext = path.extname(abs).slice(1).toLowerCase();
-  if (!READ_EXTS.has(ext)) throw Object.assign(new Error('只读模型和贴图文件'), { code: 'denied' });
-  if (!within(abs)) throw Object.assign(new Error('不在设置的素材文件夹里'), { code: 'denied' });
+  if (!READ_EXTS.has(ext)) throw fail('denied', '只读模型和贴图文件', 'Only model and texture files are read');
+  if (!within(abs)) throw fail('denied', '不在设置的素材文件夹里', 'Not inside the asset folders from the settings');
   const real = await fsp.realpath(abs);
-  if (real !== abs && !within(real)) throw Object.assign(new Error('链接指到了素材文件夹外面'), { code: 'denied' });
+  if (real !== abs && !within(real)) throw fail('denied', '链接指到了素材文件夹外面', 'The link points outside the asset folders');
   const st = await fsp.stat(real);
-  if (!st.isFile()) throw Object.assign(new Error('不是文件'), { code: 'missing' });
-  if (st.size > MAX_FILE) throw Object.assign(new Error('文件太大（' + Math.round(st.size / 1048576) + ' MB）'), { code: 'too_large' });
+  if (!st.isFile()) throw fail('missing', '不是文件', 'Not a file');
+  if (st.size > MAX_FILE) throw fail('too_large', '文件太大（' + Math.round(st.size / 1048576) + ' MB）', 'File too large (' + Math.round(st.size / 1048576) + ' MB)');
   return { abs: real, size: st.size };
 }
 
 const ops = {
   async ping() {
-    return { v: VERSION, platform: process.platform, sep: path.sep, defaults: CONFIG.defaults || null, data: nativePath(DATA) };
+    await refreshLocale();
+    return { v: VERSION, platform: process.platform, sep: path.sep, defaults: CONFIG.defaults || null, data: nativePath(DATA), langPref, locale: miraLocale, lang: lang() };
+  },
+
+  async setLang(args) {
+    langPref = ['zh', 'en'].includes(args.pref) ? args.pref : 'auto';
+    writeJson(langFile, { pref: langPref });
+    return { ok: true, lang: lang() };
   },
 
   async index(args, progress) {
@@ -135,7 +156,7 @@ const ops = {
     const folders = (cfg.folders || []).filter((f) => f && String(f.path || '').trim());
     roots = folders.filter((f) => f.on !== false).map((f) => path.resolve(String(f.path).trim()));
     writeJson(rootsFile, roots);
-    const res = await scan(folders, cache, { exclude: cfg.exclude || [], skipWords: cfg.skipWords || [], skipDirs: cfg.skipDirs || [], nameRules: cfg.nameRules === true }, progress);
+    const res = await scan(folders, cache, { T, exclude: cfg.exclude || [], skipWords: cfg.skipWords || [], skipDirs: cfg.skipDirs || [], nameRules: cfg.nameRules === true }, progress);
     writeJson(cacheFile, Object.fromEntries(cache));
     seedThumbs(res.assets);
     for (const a of res.assets) {
@@ -156,7 +177,7 @@ const ops = {
 
   async list(args) {
     const dir = path.resolve(String(args.d || ''));
-    if (!within(path.join(dir, 'x')) && !roots.includes(dir)) throw Object.assign(new Error('不在设置的素材文件夹里'), { code: 'denied' });
+    if (!within(path.join(dir, 'x')) && !roots.includes(dir)) throw fail('denied', '不在设置的素材文件夹里', 'Not inside the asset folders from the settings');
     const out = [];
     for (const e of await fsp.readdir(dir, { withFileTypes: true }).catch(() => [])) {
       if (e.name.startsWith('.')) continue;
@@ -189,7 +210,7 @@ const ops = {
   async putThumb(args) {
     const h = String(args.h || '');
     const url = String(args.url || '');
-    if (!/^[0-9a-f]{8,}$/i.test(h) || !/^data:image\/(webp|jpeg|png);base64,/.test(url) || url.length > 400000) throw Object.assign(new Error('缩略图格式不对'), { code: 'invalid' });
+    if (!/^[0-9a-f]{8,}$/i.test(h) || !/^data:image\/(webp|jpeg|png);base64,/.test(url) || url.length > 400000) throw fail('invalid', '缩略图格式不对', 'Bad thumbnail');
     fs.writeFileSync(thumbPath(h), url);
     if (args.stats && typeof args.stats === 'object') { renderStats[h] = args.stats; writeJson(statsFile, renderStats); }
     return { ok: true };
@@ -198,7 +219,7 @@ const ops = {
   // { id, look?: text, shot?: dataURL } -> the model tag (and a screenshot tag and the look's numbers)
   async talk(args) {
     const a = assetById(args.id) || lastIndex.assets.find((x) => x.p === args.p);
-    if (!a) throw Object.assign(new Error('素材库里没有这个模型'), { code: 'missing' });
+    if (!a) throw fail('missing', '素材库里没有这个模型', 'This model is not in the library');
     if (!args.rows) return talker.insert({ files: [a.p], text: '' });
     // A saved look: numbered per model, so tags read 「A3D-04f.glb · 灯光 #2」.
     const n = (lookCount[a.h] = (lookCount[a.h] || 0) + 1);
@@ -206,20 +227,20 @@ const ops = {
     const base = a.n.replace(/\.[^.]+$/, '');
     let shot = null;
     if (args.shot && /^data:image\/(png|jpeg);base64,/.test(args.shot)) {
-      shot = path.join(SHOTS, base + '-灯光' + n + '-' + Date.now().toString(36) + (args.shot.startsWith('data:image/png') ? '.png' : '.jpg'));
+      shot = path.join(SHOTS, base + T('-灯光', '-lighting') + n + '-' + Date.now().toString(36) + (args.shot.startsWith('data:image/png') ? '.png' : '.jpg'));
       fs.writeFileSync(shot, Buffer.from(args.shot.split(',')[1], 'base64'));
     }
     const rows = (Array.isArray(args.rows) ? args.rows : []).slice(0, 20).map((r) => [String(r[0]).slice(0, 20), String(r[1]).slice(0, 60)]);
-    return talker.insertLook({ file: a.p, shot, rows, raw: args.raw || null, title: a.n + ' · 灯光 #' + n });
+    return talker.insertLook({ file: a.p, shot, rows, raw: args.raw || null, title: a.n + T(' · 灯光 #', ' · lighting #') + n });
   },
 
   // Opens the full-speed preview in Mira's own browser tab, beside the conversation.
   async open(args) {
     const a = assetById(args.id);
-    if (!a) throw Object.assign(new Error('素材库里没有这个模型'), { code: 'missing' });
-    if (!web) throw Object.assign(new Error('本机预览服务没起来'), { code: 'no_web' });
+    if (!a) throw fail('missing', '素材库里没有这个模型', 'This model is not in the library');
+    if (!web) throw fail('no_web', '本机预览服务没起来', 'The local preview service is not running');
     const r = await host.interact({ action: 'ui', command: 'preview.open', value: web.url(a.id) });
-    if (!r.ok) throw Object.assign(new Error(r.error || '内置浏览器打不开'), { code: 'no_browser' });
+    if (!r.ok) throw Object.assign(new Error(r.error || T('内置浏览器打不开', 'The built-in browser did not open')), { code: 'no_browser' });
     return { ok: true };
   },
 };
@@ -227,11 +248,12 @@ const ops = {
 // ---------- the storage bus ----------
 
 const host = new Host(log);
-const talker = createTalker(host, log, DATA);
+const talker = createTalker(host, log, DATA, T);
 const assetById = (id) => lastIndex.assets.find((x) => x.id === id);
 let web = null;
 
 const webHandlers = {
+  say: (zh, en) => T(zh, en),
   asset(id) {
     const a = assetById(id);
     if (!a) return null;
@@ -248,7 +270,7 @@ const webHandlers = {
   // Saved per file and for its variant group, so the high and the low poly of one model share it
   // until one of them saves its own.
   async look({ h, g, look }) {
-    if (!/^[0-9a-f]{8,}$/i.test(String(h)) || !look || typeof look !== 'object') throw Object.assign(new Error('灯光数据不对'), { code: 'invalid' });
+    if (!/^[0-9a-f]{8,}$/i.test(String(h)) || !look || typeof look !== 'object') throw fail('invalid', '灯光数据不对', 'Bad lighting data');
     looks[h] = { ...look, savedAt: Date.now() };
     if (g && /^[0-9a-z]{1,16}$/.test(String(g))) looks['g:' + g] = looks[h];
     writeJson(looksFile, looks);
@@ -261,14 +283,14 @@ const webHandlers = {
   talk: (b) => ops.talk(b),
   // The full-speed library page calls the same operations the plugin page sends over the bus.
   async op({ op, args }) {
-    if (!['ping', 'index', 'thumbs', 'putThumb', 'talk', 'open', 'list'].includes(op)) throw Object.assign(new Error('unknown op'), { code: 'invalid' });
+    if (!['ping', 'setLang', 'index', 'thumbs', 'putThumb', 'talk', 'open', 'list'].includes(op)) throw Object.assign(new Error('unknown op'), { code: 'invalid' });
     return ops[op](args || {}, () => {});
   },
   // ... and shares the plugin's own settings (its storage key `cfg`).
   async storage({ op, key, value }) {
     const pid = livePids[0];
-    if (!pid) throw Object.assign(new Error('插件没装或没开'), { code: 'no_plugin' });
-    if (key !== undefined && key !== 'cfg') throw Object.assign(new Error('只能读写设置'), { code: 'denied' });
+    if (!pid) throw fail('no_plugin', '插件没装或没开', 'The plugin is not installed or is off');
+    if (key !== undefined && key !== 'cfg') throw fail('denied', '只能读写设置', 'Only the settings can be read or written');
     if (op === 'get') return { value: await host.get(pid, 'cfg') };
     if (op === 'set') { await host.set(pid, 'cfg', value); return { ok: true }; }
     if (op === 'remove') { await host.remove(pid, 'cfg'); return { ok: true }; }
@@ -283,8 +305,10 @@ let livePids = [];
 // tab that appears inside a hidden view is closed and the full-speed library opens beside the
 // conversation instead. A library tab left hidden by switching views is closed quietly, so the next
 // click is seen again.
-const HIDDEN_TAB = '[inert] [role=tab][title*="3D 素材库"]';
-const SHOWN_TAB = '[role=tab][title*="3D 素材库"]:not([inert] *):not([hidden] *)';
+const TITLES = ['3D 素材库', '3D Asset Library', '3D assets'];
+const HIDDEN_TAB = TITLES.map((t) => '[inert] [role=tab][title*="' + t + '"]').join(', ');
+const HIDDEN_CLOSE = TITLES.map((t) => '[inert] [role=tab][title*="' + t + '"] button').join(', ');
+const SHOWN_TAB = TITLES.map((t) => '[role=tab][title*="' + t + '"]:not([inert] *):not([hidden] *)').join(', ');
 let tabSeen = null; // unknown until the first look (a tab left from before a restart is not a click)
 async function watchHiddenOpen() {
   if (!web || !host.connected) return;
@@ -293,7 +317,7 @@ async function watchHiddenOpen() {
   const fresh = !!tabSeen && hidden && !tabSeen.hidden && !tabSeen.shown;
   tabSeen = { hidden, shown };
   if (!hidden) return;
-  const close = await host.interact({ action: 'click', selector: HIDDEN_TAB + ' button' });
+  const close = await host.interact({ action: 'click', selector: HIDDEN_CLOSE });
   if (!close.ok) log('关不掉隐藏页里的素材库标签：' + (close.error || ''));
   tabSeen.hidden = false;
   if (!fresh) return;
@@ -336,7 +360,7 @@ async function answer(pid, id, op, args) {
     wakeStreams();
   } catch (e) {
     await finish(s);
-    await host.set(pid, 'r.' + id, { ok: false, code: e.code || 'error', err: '传输失败：' + (e.message || e) }).catch(() => {});
+    await host.set(pid, 'r.' + id, { ok: false, code: e.code || 'error', err: T('传输失败：', 'Transfer failed: ') + (e.message || e) }).catch(() => {});
   }
 }
 
