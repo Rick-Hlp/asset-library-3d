@@ -1,0 +1,37 @@
+{
+  "name": "asset-library-3d",
+  "version": "0.1.0",
+  "description": "A 3D asset library for Mira: scans the folders you add for GLB, FBX and OBJ models, drops duplicate copies and old versions, shows thumbnails, triangle counts, sizes and formats in one searchable list on the right rail, previews models in 3D, and copies a model's full path to paste into any conversation. Read-only.",
+  "license": "MIT",
+  "keywords": ["3d", "glb", "fbx", "obj", "assets", "viewer"],
+  "extensions": {
+    "pro.mira": {
+      "apiVersion": 1,
+      "displayName": "3D Asset Library",
+      "displayNameZh": "3D 素材库",
+      "permissions": ["artifact:read", "artifact:folder"],
+      "contributes": {
+        "viewers": [
+          {
+            "id": "library",
+            "title": "3D asset library",
+            "titleZh": "3D 素材库",
+            "mode": "view",
+            "scope": "folder",
+            "ui": "pro.mira/ui/library.html",
+            "files": { "patterns": ["*.assetlib.json"] }
+          }
+        ],
+        "apps": [
+          {
+            "id": "shelf",
+            "title": "3D assets",
+            "titleZh": "3D 素材库",
+            "ui": "pro.mira/ui/rail.html",
+            "surfaces": ["desktop", "web"]
+          }
+        ]
+      }
+    }
+  }
+}

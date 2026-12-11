@@ -1,0 +1,15 @@
+{
+  "name": "asset-library-3d",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs && ~/.mirasim/bin/mirasim-publish plugin check .",
+    "test": "node test/rules.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  }
+}

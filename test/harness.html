@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>harness</title>
+<style>body{margin:0;font:12px monospace;background:#ddd} iframe{width:var(--w,900px);height:var(--h,700px);border:1px solid #999;display:block;background:#fff} pre{margin:4px;white-space:pre-wrap}</style>
+<iframe id="f" sandbox="allow-scripts allow-forms allow-downloads" allow="clipboard-write"></iframe>
+<pre id="log"></pre>
+<script>
+// Mimics Mira's plugin frame: srcdoc in an opaque-origin sandbox, the same CSP, the 512 KB read
+// cap, the 30-burst / 10-per-second call limit and the storage limits (256 KB a value, 5 MB, 2000 keys).
+const q = new URLSearchParams(location.search);
+const page = q.get('page') || 'library';
+const dark = q.get('theme') === 'dark';
+if (q.get('w')) document.documentElement.style.setProperty('--w', q.get('w') + 'px');
+const L = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const CSP = ["default-src 'none'","script-src 'unsafe-inline' 'unsafe-eval' blob: data:","style-src 'unsafe-inline'","img-src data: blob:","font-src data:","media-src data: blob:","connect-src 'none'","frame-src 'none'","form-action 'none'","base-uri 'none'"].join('; ');
+const THEME = dark ? '--background:#1b1b1b;--foreground:#ecebe7;--card:#242424;--border:#3a3a3a;--primary:#faf9f5;--primary-foreground:#1b1b1b;--muted-foreground:#a3a29d;--destructive:#ff9991'
+                   : '--background:#ffffff;--foreground:#1a1c1f;--card:#ffffff;--border:#d9d9d9;--primary:#2a58c0;--primary-foreground:#fff;--muted-foreground:#6b6b6b;--destructive:#b93636';
+const ENTRY = '素材库.assetlib.json';
+function stub(META) {
+  let id = 0; const pend = {};
+  addEventListener('message', (e) => { const d = e.data; if (d && d.rid && pend[d.rid]) { const p = pend[d.rid]; delete pend[d.rid]; d.ok ? p.res(d.data) : p.rej(Object.assign(new Error(d.error.message), { code: d.error.code })); } });
+  const call = (m, a) => new Promise((res, rej) => { const rid = ++id; pend[rid] = { res, rej }; parent.postMessage({ rid, m, a: a || {} }, '*'); });
+  const ce = console.error; console.error = (...a) => { parent.postMessage({ err: a.map((x) => x && x.stack ? x.stack : String(x)).join(' ') }, '*'); ce(...a); };
+  addEventListener('error', (e) => parent.postMessage({ err: 'uncaught: ' + e.message }, '*'));
+  addEventListener('unhandledrejection', (e) => parent.postMessage({ err: 'unhandled: ' + (e.reason && e.reason.message || e.reason) }, '*'));
+  addEventListener('securitypolicyviolation', (e) => parent.postMessage({ err: 'CSP: ' + e.violatedDirective + ' ' + e.blockedURI }, '*'));
+  addEventListener('message', (e) => { if (e.data && e.data.click) { const els = [...document.querySelectorAll(e.data.click)].filter((x) => !e.data.text || x.textContent.includes(e.data.text) || (x.closest('.card') && x.closest('.card').textContent.includes(e.data.text))); if (els[0]) els[0].click(); } });
+  addEventListener('message', (e) => { if (e.data && e.data.dump) parent.postMessage({ dumped: { status: (document.querySelector('.status') || {}).textContent, cards: [...document.querySelectorAll('.card')].map((c) => ({ n: c.querySelector('.name').textContent, meta: c.querySelector('.meta').textContent, img: !!c.querySelector('img'), tag: (c.querySelector('.tag') || {}).textContent || '' })), detail: (document.querySelector('.detail:not([hidden]) .pv-info') || {}).textContent || '', load: (document.querySelector('.pv-load:not([hidden])') || {}).textContent || '' } }, '*'); });
+  const at = (rel) => ({ info: () => call('info', { rel }), text: () => call('text', { rel }), read: (o, l) => call('read', { rel, o, l }) });
+  window.space = {
+    artifact: META ? { meta: () => META, text: () => call('text', { rel: META.name }), info: () => call('info', { rel: META.name }), list: (rel) => call('list', { rel: rel === undefined ? '.' : rel }), at, onChange: () => () => {} } : {},
+    storage: { get: (k) => call('sget', { k }), set: (k, v) => call('sset', { k, v }), remove: (k) => call('srm', { k }), keys: () => call('skeys') },
+    ui: { toast: (t) => parent.postMessage({ toast: t }, '*'), onVisible: () => () => {} },
+  };
+}
+const SKEY = 'harness-storage';
+const store = new Map(Object.entries(JSON.parse(localStorage.getItem(SKEY) || '{}')));
+const persist = () => localStorage.setItem(SKEY, JSON.stringify(Object.fromEntries(store)));
+if (q.get('reset')) { store.clear(); persist(); }
+let tokens = 30, last = performance.now(), calls = 0, limited = 0;
+const t0 = performance.now();
+(async () => {
+  const [html, js] = await Promise.all(['/ui/' + page + '.html', '/ui/' + page + '.js'].map((u) => fetch(u).then((r) => r.text())));
+  const META = page === 'library' ? { handle: 'fh_x', name: ENTRY, size: 0, mime: 'application/json', hash: 'h', version: 0, mode: 'view' } : null;
+  let doc = html.replace('<script src="' + page + '.js"></scr' + 'ipt>', () => '<script>(' + stub + ')(' + JSON.stringify(META) + ')<\/script><script>' + js + '<\/script>');
+  doc = doc.replace('<head>', () => '<head><meta http-equiv="Content-Security-Policy" content="' + CSP + '"><style>:root{' + THEME + '}</style>');
+  addEventListener('message', async (e) => {
+    const d = e.data;
+    if (d.err) { L('ERR ' + d.err); return; }
+    if (d.toast) { L('TOAST ' + d.toast); return; }
+    if (d.dumped) { window.__dump = d.dumped; return; }
+    if (!d.rid) return;
+    const reply = (m) => e.source.postMessage(Object.assign({ rid: d.rid }, m), '*');
+    const now = performance.now(); tokens = Math.min(30, tokens + (now - last) / 100); last = now;
+    if (tokens < 1) { limited++; return reply({ ok: false, error: { code: 'rate_limited', message: 'too many calls' } }); }
+    tokens -= 1; calls++;
+    const a = d.a;
+    const api = async (p, params) => (await fetch('/api/' + p + '?' + new URLSearchParams(params))).json();
+    if (d.m === 'list') return reply(await api('list', { rel: a.rel }));
+    if (d.m === 'info') return reply(await api('info', { rel: a.rel }));
+    if (d.m === 'text') return reply(await api('text', { rel: a.rel }));
+    if (d.m === 'read') return reply(await api('read', { rel: a.rel, off: a.o, len: a.l }));
+    if (d.m === 'sget') return reply({ ok: true, data: store.has(a.k) ? JSON.parse(store.get(a.k)) : null });
+    if (d.m === 'skeys') return reply({ ok: true, data: { keys: [...store.keys()] } });
+    if (d.m === 'srm') { store.delete(a.k); persist(); return reply({ ok: true, data: { ok: true } }); }
+    if (d.m === 'sset') {
+      const s = JSON.stringify(a.v);
+      if (new TextEncoder().encode(s).length > 256 * 1024) return reply({ ok: false, error: { code: 'too_large', message: 'a storage value is at most 256 KB' } });
+      let total = 0; for (const [k, v] of store) if (k !== a.k) total += v.length; total += s.length;
+      if (total > 5 * 1024 * 1024) return reply({ ok: false, error: { code: 'too_large', message: 'an app stores at most 5 MB in all' } });
+      if (!store.has(a.k) && store.size >= 2000) return reply({ ok: false, error: { code: 'too_large', message: 'keys' } });
+      store.set(a.k, s); persist();
+      return reply({ ok: true, data: { ok: true } });
+    }
+    reply({ ok: false, error: { code: 'invalid', message: 'unknown ' + d.m } });
+  });
+  setInterval(() => { document.title = 'calls=' + calls + ' limited=' + limited + ' t=' + Math.round((performance.now() - t0) / 1000) + 's keys=' + store.size; }, 500);
+  document.getElementById('f').srcdoc = doc;
+})();
+</script>

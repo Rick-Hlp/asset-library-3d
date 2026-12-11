@@ -1,0 +1,4 @@
+node_modules/
+dist-plugin/
+src/gen/
+test/out/
