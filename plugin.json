@@ -1,17 +1,30 @@
 {
   "name": "asset-library-3d",
   "version": "0.3.0",
-  "description": "A 3D asset library on Mira's right rail: lists the GLB, glTF, FBX and OBJ models in the folders you choose (several at once, Windows or macOS paths), drops duplicate copies, old versions and generator intermediates, shows thumbnails, triangle counts, sizes and formats with search and filters, previews any model in 3D (orbit, zoom, pan, lights, textured / clay / wireframe / normals), and puts a model's path into the composer of the conversation you have open, without sending. Read-only. Uses a small local helper that ships in helper/.",
+  "description": "A 3D asset library on Mira's right bar. Collects the GLB, glTF, FBX and OBJ models in the folders you choose (Windows or macOS paths), hides byte-identical copies, groups high / low poly and other variants into one switchable card, and previews them in 3D with draggable lighting. 去沟通 / Talk puts a model tag into the open conversation's composer without sending. Read-only; needs the bundled local helper.",
   "license": "MIT",
-  "keywords": ["3d", "glb", "gltf", "fbx", "obj", "assets", "viewer", "library"],
+  "keywords": [
+    "3d",
+    "glb",
+    "gltf",
+    "fbx",
+    "obj",
+    "assets",
+    "viewer",
+    "library"
+  ],
   "extensions": {
     "pro.mira": {
       "apiVersion": 1,
       "displayName": "3D Asset Library",
       "displayNameZh": "3D 素材库",
-      "icon": "pro.mira/icon.png",
+      "icon": "pro.mira/brand/amber-icon.png",
+      "cover": "pro.mira/brand/amber-cover.jpg",
       "permissions": [],
-      "functions": { "entry": "pro.mira/functions.js", "timeoutSec": 30 },
+      "functions": {
+        "entry": "pro.mira/functions.js",
+        "timeoutSec": 30
+      },
       "contributes": {
         "apps": [
           {
@@ -19,11 +32,17 @@
             "title": "3D assets",
             "titleZh": "3D 素材库",
             "ui": "pro.mira/ui/rail.html",
-            "surfaces": ["desktop", "web"]
+            "surfaces": [
+              "desktop",
+              "web"
+            ]
           }
         ],
-        "settings": { "ui": "pro.mira/ui/settings.html" }
-      }
+        "settings": {
+          "ui": "pro.mira/ui/settings.html"
+        }
+      },
+      "descriptionZh": "右栏上的 3D 素材库：汇总你设置的多个文件夹里的 GLB/glTF/FBX/OBJ 模型，只隐藏内容完全相同的副本，高面、低面等版本合成一张卡片可切换；3D 预览可拖小太阳调灯光；「去沟通」把模型标签放进当前会话输入框、不自动发送。只读，需要附带的本机助手。"
     }
   }
 }
