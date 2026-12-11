@@ -1,14 +1,25 @@
 // Pure rules shared by the pages and the tests: which files count, which are duplicates,
 // which are intermediate versions, and how a full path is written on Windows or macOS.
 
-export const MODEL_EXTS = ['glb', 'fbx', 'obj'];
+export const MODEL_EXTS = ['glb', 'gltf', 'fbx', 'obj'];
 
 // Folder names skipped entirely (compared lower-case).
 export const DEFAULT_SKIP_DIRS = [
   'node_modules', '__pycache__', '.git', '.svn', 'tmp', 'temp', 'cache', '.cache',
   'backup', 'backups', 'bak', 'autosave', 'autosaves', 'trash', '.trash',
   '备份', '临时', '废弃', '回收站',
+  // build output and generator caches: copies of finals, never finals themselves
+  'dist', 'dist-release', 'build', '.next', 'model-cache',
 ];
+
+// A generator run (Tripo pipeline: out/runs/<task>/{raw,clean,remesh,packed}) keeps every stage of one
+// model side by side. Only the most finished stage present in a run counts; the rest are intermediates.
+export const STAGE_RANK = { packed: 0, final: 0, clean: 1, remesh: 2, rigged: 2, raw: 3 };
+const DECODED = /\.decoded-[0-9a-f]{6,}$/i;
+// The same pipeline also names stages in the file: <asset>-底模 / -绑定 / -动作轨 / -绑定动作合包 / -压缩.
+// The compressed pack is what the game loads; lower number = more finished.
+const NAME_STAGES = [['压缩', 0], ['绑定动作合包', 1], ['动作合包', 1], ['绑定', 2], ['动作轨', 3], ['备选动作轨', 3], ['底模', 4]];
+const NAME_STAGE_RE = new RegExp('^(.+?)[-_](' + NAME_STAGES.map((x) => x[0]).sort((a, b) => b.length - a.length).join('|') + ')$');
 
 // A file whose name contains one of these (lower-case) is an intermediate, not a final asset.
 export const DEFAULT_SKIP_WORDS = ['_tmp', '-tmp', '_temp', '-temp', '_wip', '-wip', '_draft', '-draft', '_bak', '-bak', '_backup', 'autosave', '草稿', '临时', '备份'];
@@ -44,6 +55,7 @@ export function makeFilter(entry) {
       const r = rel.toLowerCase();
       if (skipPaths.some((p) => r === p || r.startsWith(p + '/'))) return '排除路径';
       if (words.some((w) => n.includes(w))) return '中间文件';
+      if (DECODED.test(n.replace(/\.[^.]+$/, ''))) return '中间件（解码副本）';
       return null;
     },
   };
@@ -75,9 +87,55 @@ export function versionKey(rel) {
   return { key: (dirs.join('/') + '/' + base + '.' + ext).toLowerCase(), version, final };
 }
 
+// Marks the stages of a generator run that a more finished stage replaces (sets a.x).
+export function markStages(assets) {
+  const runs = new Map();
+  for (const a of assets) {
+    if (a.x) continue;
+    const parts = a.r.split('/');
+    for (let i = parts.length - 2; i >= 1; i--) {
+      const rank = STAGE_RANK[parts[i].toLowerCase()];
+      if (rank === undefined) continue;
+      const run = parts.slice(0, i).join('/').toLowerCase();
+      a._stage = { run, rank, name: parts[i] };
+      const r = runs.get(run) || { best: 99, n: new Set() };
+      r.best = Math.min(r.best, rank);
+      r.n.add(rank);
+      runs.set(run, r);
+      break;
+    }
+  }
+  // Stage words in the file name, per folder and asset name.
+  const named = new Map();
+  for (const a of assets) {
+    if (a.x || a._stage) continue;
+    const i = a.r.lastIndexOf('/');
+    const file = a.r.slice(i + 1).replace(/\.[^.]+$/, '');
+    const m = NAME_STAGE_RE.exec(file);
+    if (!m) continue;
+    const run = (a.r.slice(0, i + 1) + m[1]).toLowerCase();
+    const rank = NAME_STAGES.find((x) => x[0] === m[2])[1];
+    a._stage = { run: 'name:' + run, rank, name: m[2] };
+    const key = 'name:' + run;
+    const r = runs.get(key) || { best: 99, n: new Set() };
+    r.best = Math.min(r.best, rank);
+    r.n.add(rank);
+    runs.set(key, r);
+  }
+  for (const a of assets) {
+    const s = a._stage;
+    if (!s) continue;
+    delete a._stage;
+    const r = runs.get(s.run);
+    if (r.n.size > 1 && s.rank > r.best) a.x = '中间件（生成管线「' + s.name + '」阶段，留更完整的那份）';
+  }
+  return assets;
+}
+
 // assets: [{ r: rel, h: hash, x: excluded reason | undefined }]
 // Sets on each: st = 'ok' | 'dup' | 'old' | 'excl', and of = the rel it yields to.
 export function classify(assets) {
+  markStages(assets);
   for (const a of assets) { a.st = a.x ? 'excl' : 'ok'; delete a.of; }
   // 1. Same bytes: keep the one with the shortest path (then alphabetical).
   const byHash = new Map();
@@ -88,7 +146,8 @@ export function classify(assets) {
   }
   for (const list of byHash.values()) {
     if (list.length < 2) continue;
-    list.sort((p, q) => p.r.split('/').length - q.r.split('/').length || p.r.length - q.r.length || (p.r < q.r ? -1 : 1));
+    // An earlier folder in the settings wins (pri), then the shallowest, shortest path.
+    list.sort((p, q) => (p.pri || 0) - (q.pri || 0) || p.r.split('/').length - q.r.split('/').length || p.r.length - q.r.length || (p.r < q.r ? -1 : 1));
     for (const a of list.slice(1)) { a.st = 'dup'; a.of = list[0].r; }
   }
   // 2. Versions of one asset: keep "final", else the highest version number.

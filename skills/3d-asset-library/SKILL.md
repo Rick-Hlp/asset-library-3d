@@ -1,33 +1,25 @@
 ---
 name: 3d-asset-library
-description: Add a folder to the 3D Asset Library plugin (or change what it skips) by writing its "*.assetlib.json" entry file. Use when someone asks to add a folder of 3D models (GLB, FBX, OBJ) to the 3D asset library / 3D 素材库, or to exclude folders or files from it.
+description: Use when the person asks about the 3D 素材库 (3D asset library) plugin on Mira's right rail — adding or removing asset folders, why a model is hidden, the local helper not running, or where its thumbnails and index live.
 ---
 
-# 3D Asset Library: adding a folder
+# 3D 素材库 (asset-library-3d)
 
-The plugin indexes a folder when someone opens an entry file named `<anything>.assetlib.json` that sits in
-that folder. It scans the folder and all its subfolders. Write the entry file; never change any model.
+A Mira plugin page on the right rail plus a small local helper that reads the disk for it.
 
-1. Pick the folder the person named. Resolve it to an absolute path on this computer.
-2. Create `<folder>/<name>.assetlib.json` (do not overwrite one that already exists — edit it instead):
-
-```json
-{
-  "name": "Short name shown in the library",
-  "root": "<the folder's absolute path, exactly as this computer writes it, e.g. /Users/me/models or E:\\models>",
-  "exclude": ["relative/sub/folder/to/skip"],
-  "skipDirs": ["extra folder names to skip anywhere"],
-  "skipWords": ["_proxy"],
-  "thumbMaxMB": 40
-}
-```
-
-Only `name` and `root` are needed. `root` must be the real absolute path: the library's 去沟通 button
-copies `root` + the model's relative path. Skipped by default: hidden folders, `node_modules`, `tmp`,
-`temp`, `cache`, `backup(s)`, `bak`, `autosave`, `备份`, `临时`, `废弃`, and files whose names contain
-`_wip`, `_tmp`, `_draft`, `_bak`, `autosave`, `草稿`. Duplicate copies (same bytes) and older versions
-(`v12/`, `_v3`, `_final`, `(1)`, `- 副本`) are hidden, not deleted.
-
-3. Tell the person to open the entry file in Mira once (that runs the first scan). After that, the
-library appears in the right rail under 应用 › 插件页面 › 3D 素材库, and opening the entry file again
-rescans only what changed.
+- **Folders**: set in the page's 「设置」 drawer or Settings › Plugins › 3D 素材库. Saved in the plugin's
+  storage as `cfg` (`folders: [{path, name, on}]`, `exclude`, `skipWords`, `thumbMaxMB`). Windows and
+  macOS absolute paths both work. Before anything is saved, the helper's `config.json` defaults apply.
+- **What is hidden** (button 「已隐藏」 shows them, each card says why): same bytes as another file
+  (earlier folder in the list wins, then the shortest path), older versions (`v24/` vs `v26/`,
+  `_v2` vs `_final`), generator stages (`raw/` `clean/` `remesh/` beside `packed/`; `-底模` `-绑定`
+  `-动作轨` `-绑定动作合包` beside `-压缩`), `.decoded-<hash>` copies, `_wip/_tmp/_bak` names, and
+  folders such as `node_modules`, `dist`, `build`, `model-cache`, backups. Rules: `src/rules.js`.
+- **Local helper**: `helper/asset-helper.mjs`, started at login by `node helper/install.mjs`
+  (macOS LaunchAgent `pro.asset-library-3d.helper`, Windows Startup script). It only reads model and
+  texture files inside the listed folders. Data folder: macOS `~/Library/Application Support/asset-library-3d`,
+  Windows `%APPDATA%\asset-library-3d` (index cache, thumbnails by content hash, `helper.log`).
+- **去沟通** writes the model's full path into the composer of the conversation open in the Mira
+  window, without sending. When the person is already typing there it leaves the text alone and
+  copies the path to the clipboard instead.
+- Never move, rename or delete the person's model files on behalf of this plugin.

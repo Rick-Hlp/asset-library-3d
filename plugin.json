@@ -1,36 +1,28 @@
 {
   "name": "asset-library-3d",
-  "version": "0.1.0",
-  "description": "A 3D asset library for Mira: scans the folders you add for GLB, FBX and OBJ models, drops duplicate copies and old versions, shows thumbnails, triangle counts, sizes and formats in one searchable list on the right rail, previews models in 3D, and copies a model's full path to paste into any conversation. Read-only.",
+  "version": "0.2.0",
+  "description": "A 3D asset library on Mira's right rail: lists the GLB, glTF, FBX and OBJ models in the folders you choose (several at once, Windows or macOS paths), drops duplicate copies, old versions and generator intermediates, shows thumbnails, triangle counts, sizes and formats with search and filters, previews any model in 3D (orbit, zoom, pan, lights, textured / clay / wireframe / normals), and puts a model's path into the composer of the conversation you have open, without sending. Read-only. Uses a small local helper that ships in helper/.",
   "license": "MIT",
-  "keywords": ["3d", "glb", "fbx", "obj", "assets", "viewer"],
+  "keywords": ["3d", "glb", "gltf", "fbx", "obj", "assets", "viewer", "library"],
   "extensions": {
     "pro.mira": {
       "apiVersion": 1,
       "displayName": "3D Asset Library",
       "displayNameZh": "3D 素材库",
-      "permissions": ["artifact:read", "artifact:folder"],
+      "icon": "pro.mira/icon.png",
+      "permissions": [],
+      "functions": { "entry": "pro.mira/functions.js", "timeoutSec": 30 },
       "contributes": {
-        "viewers": [
-          {
-            "id": "library",
-            "title": "3D asset library",
-            "titleZh": "3D 素材库",
-            "mode": "view",
-            "scope": "folder",
-            "ui": "pro.mira/ui/library.html",
-            "files": { "patterns": ["*.assetlib.json"] }
-          }
-        ],
         "apps": [
           {
-            "id": "shelf",
+            "id": "assetshelf",
             "title": "3D assets",
             "titleZh": "3D 素材库",
             "ui": "pro.mira/ui/rail.html",
             "surfaces": ["desktop", "web"]
           }
-        ]
+        ],
+        "settings": { "ui": "pro.mira/ui/settings.html" }
       }
     }
   }

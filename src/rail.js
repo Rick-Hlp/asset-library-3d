@@ -1,82 +1,537 @@
-// Right-rail page: every library this person has scanned, in one searchable list.
-// It reads only the plugin's storage (it has no file of its own), so 3D preview and rescanning
-// happen on a library's folder page.
-import { space, call, CSS, createBrowser, loadLibs, loadAssets, loadThumbs, fmtTime, esc } from './shared.js';
+// The right-rail page: the whole 3D asset library beside the conversation. Lists what the local
+// helper found in the folders from the settings, with search, filters, thumbnails and stats;
+// previews any model in 3D; 「去沟通」 puts the model's path into the open conversation's composer.
+import { space, call, CSS, fmtBytes, fmtNum, fmtDims, fmtLen, esc, copyText, toast, showPathBox, ST_LABEL } from './shared.js';
+import { request } from './bus.js';
+import { setSource, loadModel, objectStats, renderThumb, disposeObject, createViewer, MODES } from './three-kit.js';
+import { createSettings, loadCfg, FORM_CSS } from './settings-form.js';
 
-document.head.insertAdjacentHTML('beforeend', '<style>' + CSS + `
-  .libs { padding: 0 12px 4px; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
-  .libs .chip { border: 1px solid var(--border, #ddd); border-radius: 12px; padding: 1px 8px; }
-  .guide { padding: 16px; line-height: 1.7; }
-  .guide code { font: 12px ui-monospace, monospace; background: color-mix(in srgb, var(--foreground, #000) 7%, transparent); padding: 1px 4px; border-radius: 4px; }
-  .guide pre { font: 12px ui-monospace, monospace; background: color-mix(in srgb, var(--foreground, #000) 6%, transparent); padding: 8px; border-radius: 6px; white-space: pre-wrap; }
-</style>`);
+const PAGE_CSS = `
+.banner { margin: 8px 12px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border, #ddd); background: color-mix(in srgb, var(--primary, #2a58c0) 7%, transparent); font-size: 12px; }
+.banner code { font: 11.5px ui-monospace, monospace; word-break: break-all; }
+.banner[hidden] { display: none; }
+.thumb .ext { font-size: 16px; }
+.card[draggable=true] { cursor: grab; }
+.where { font-size: 11px; color: var(--muted-foreground, #6b6b6b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer { position: fixed; inset: 0; z-index: 45; background: var(--background, #fff); overflow: auto; }
+.drawer[hidden] { display: none; }
+.drawer .dh { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border, #e3e3e3); }
+.drawer .dh b { flex: 1; }
+.pv-top { display: flex; gap: 6px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border, #e3e3e3); flex-wrap: wrap; }
+.pv-top .t { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-body { flex: 1; position: relative; min-height: 0; }
+.pv-stage { position: absolute; inset: 0; }
+.pv-stage canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+.pv-tools { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; max-width: calc(100% - 16px); }
+.pv-tools .grp { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.pv-light { background: var(--card, var(--background, #fff)); border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 6px 8px; font-size: 12px; display: grid; grid-template-columns: auto 110px; gap: 2px 8px; align-items: center; }
+.pv-light[hidden] { display: none; }
+.pv-info { position: absolute; left: 8px; bottom: 8px; max-width: min(360px, calc(100% - 16px)); max-height: 55%; overflow: auto; background: var(--card, var(--background, #fff)); border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 6px 10px; font-size: 12px; opacity: .96; }
+.pv-info[hidden] { display: none; }
+.pv-info td:first-child { color: var(--muted-foreground, #666); padding-right: 10px; white-space: nowrap; vertical-align: top; }
+.pv-info td:last-child { word-break: break-all; }
+.pv-load { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--muted-foreground, #666); text-align: center; width: min(300px, 80%); }
+.pv-load[hidden] { display: none; }
+.err { color: var(--destructive, #b93636); }
+`;
+document.head.insertAdjacentHTML('beforeend', '<style>' + CSS + PAGE_CSS + FORM_CSS + '</style>');
+
+// ---------- the helper as the source of model bytes ----------
+
+setSource({
+  async readAll(p, onProgress) {
+    const r = await request('file', { p }, { onProgress, timeout: 8000 });
+    const b = r.bytes;
+    return b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? b.buffer : b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  },
+  list: (d) => request('list', { d }, { timeout: 8000 }),
+});
+
+// ---------- layout ----------
 
 const app = document.createElement('div');
 app.className = 'app';
+app.innerHTML = `
+  <div class="head">
+    <div class="row"><h1 id="title">3D 素材库</h1>
+      <button type="button" class="btn" id="refresh" title="重新扫描（每次打开都会自动增量扫描）">刷新</button>
+      <button type="button" class="btn" id="gear" title="设置素材文件夹">设置</button></div>
+    <div class="status muted" id="status">正在连接本机助手…</div>
+    <div class="bar" id="bar" hidden><i></i></div>
+    <div class="row">
+      <input type="search" id="q" placeholder="搜索名称或路径">
+      <select id="lib" title="文件夹"></select>
+      <select id="fmt" title="格式"><option value="">全部格式</option><option value="glb">GLB</option><option value="gltf">glTF</option><option value="fbx">FBX</option><option value="obj">OBJ</option></select>
+      <select id="sort" title="排序"><option value="name">按名称</option><option value="tris">按面数</option><option value="size">按大小</option><option value="time">按修改时间</option></select>
+      <button type="button" class="btn" id="hid" aria-pressed="false" title="显示被藏起来的重复文件、旧版本和中间件">已隐藏</button>
+    </div>
+  </div>
+  <div class="banner" id="banner" hidden></div>
+  <div class="grid" id="grid"></div>`;
 document.body.appendChild(app);
+const $ = (id) => document.getElementById(id);
+const grid = $('grid');
 
-const refresh = document.createElement('button');
-refresh.type = 'button';
-refresh.className = 'btn';
-refresh.textContent = '刷新';
-const browser = createBrowser({ mount: app, headExtra: refresh, emptyText: '还没有素材库' });
-const libsLine = document.createElement('div');
-libsLine.className = 'libs';
-browser.head.appendChild(libsLine);
+let cfg = null;
+let defaults = null;
+let index = { libs: [], assets: [] };
+let byId = new Map();
+const thumbs = new Map(); // content hash -> data URL
+let helperOk = false;
 
-const GUIDE = `<div class="guide">
-  <b>还没有素材库。</b> 在要收录的文件夹里放一个入口文件，比如 <code>素材库.assetlib.json</code>：
-  <pre>{
-  "name": "气垫船素材",
-  "root": "这个文件夹的完整路径，如 /Users/me/models 或 E:\\\\素材"
-}</pre>
-  然后在 Mira 里打开这个文件：插件会扫描整个文件夹（含子文件夹），去掉重复副本和旧版本，生成缩略图。扫描结果会汇总到这里。<br>
-  也可以直接跟智能体说「把 某某文件夹 加进 3D 素材库」，它会帮你建好入口文件。
-</div>`;
+function setStatus(text, frac) {
+  $('status').textContent = text || '';
+  $('bar').hidden = frac == null;
+  if (frac != null) $('bar').firstElementChild.style.width = Math.round(frac * 100) + '%';
+}
 
-let lastStamp = '';
+function banner(html) {
+  $('banner').innerHTML = html || '';
+  $('banner').hidden = !html;
+}
 
-async function load() {
-  refresh.disabled = true;
-  try {
-    browser.setStatus('正在读取…');
-    const libs = Object.values(await loadLibs()).sort((p, q) => (p.name < q.name ? -1 : 1));
-    lastStamp = libs.map((l) => l.id + ':' + (l.scannedAt || 0) + ':' + (l.t || 0)).join('|');
-    const items = [];
-    const thumbs = new Map();
-    for (const lib of libs) {
-      for (const a of await loadAssets(lib)) items.push({ a, lib });
-      for (const [k, v] of await loadThumbs(lib)) thumbs.set(k, v);
-    }
-    browser.setData(items, thumbs, libs);
-    const existingGuide = app.querySelector('.guide');
-    if (existingGuide) existingGuide.remove();
-    if (!libs.length) {
-      app.querySelector('.grid').insertAdjacentHTML('beforebegin', GUIDE);
-      browser.setStatus('');
-    } else {
-      const shown = items.filter((x) => x.a.st === 'ok').length;
-      browser.setStatus(`${libs.length} 个素材库，${shown} 个素材 · 3D 预览和重新扫描请打开对应素材库的入口文件`);
-    }
-    libsLine.innerHTML = libs.map((l) => `<span class="chip" title="${esc(l.root || l.entry || '')}">${esc(l.name)} · ${l.shown ?? 0} 个 · 扫描于 ${esc(fmtTime(l.scannedAt))}</span>`).join('');
-  } catch (e) {
-    console.error(e);
-    browser.setStatus('读不了素材库：' + (e.message || e));
-  } finally {
-    refresh.disabled = false;
+const HELPER_HOWTO = `本机助手没在运行，素材库读不到文件。它随插件附带，在插件目录的 <code>helper/</code> 里：
+  在那个目录运行 <code>node helper/install.mjs</code> 装成开机自启（macOS / Windows 都行），或临时运行 <code>node helper/asset-helper.mjs</code>。
+  <div style="margin-top:6px"><button type="button" class="btn" id="retry">再试一次</button></div>`;
+
+// ---------- the list ----------
+
+const SORTS = {
+  name: (p, q) => (p.n < q.n ? -1 : p.n > q.n ? 1 : 0),
+  tris: (p, q) => (q.tr || 0) - (p.tr || 0),
+  size: (p, q) => (q.s || 0) - (p.s || 0),
+  time: (p, q) => (q.m || 0) - (p.m || 0),
+};
+let view = [];
+let shown = 0;
+const PAGE = 60;
+const more = document.createElement('div');
+more.className = 'more';
+const moreIo = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) renderMore(); }, { root: grid, rootMargin: '400px' });
+const cardIo = new IntersectionObserver((es) => {
+  for (const e of es) if (e.isIntersecting) { cardIo.unobserve(e.target); wantThumb(byId.get(e.target.dataset.id)); }
+}, { root: grid, rootMargin: '200px' });
+
+function libName(a) {
+  const l = index.libs[a.L];
+  return l ? l.name : '';
+}
+
+function reason(a) {
+  if (!a.st || a.st === 'ok') return '';
+  if (a.st === 'dup') return '重复：和「' + ((byId.get(a.of) || {}).n || '另一个文件') + '」内容一样';
+  if (a.st === 'old') return '旧版本：保留的是「' + ((byId.get(a.of) || {}).r || '新版本') + '」';
+  return a.x || ST_LABEL[a.st] || a.st;
+}
+
+function cardStats(a) {
+  const s = [a.e.toUpperCase()];
+  if (a.tr === 0 && a.an) s.push('只有动画');
+  else if (a.tr != null) s.push(fmtNum(a.tr) + ' 面');
+  if (a.d) s.push(fmtLen(Math.max(...a.d)));
+  s.push(fmtBytes(a.s));
+  return s.join(' · ');
+}
+
+function card(a) {
+  const el = document.createElement('div');
+  el.className = 'card' + (a.st && a.st !== 'ok' ? ' dim' : '');
+  el.dataset.id = a.id;
+  if (a.h) el.dataset.h = a.h;
+  el.draggable = true;
+  const th = thumbs.get(a.h);
+  const tag = a.st && a.st !== 'ok' ? ST_LABEL[a.st] : '';
+  const dir = a.r.includes('/') ? a.r.slice(0, a.r.lastIndexOf('/')) : '';
+  el.innerHTML = `
+    <div class="thumb" title="点开 3D 预览">${th ? `<img alt="" src="${th}">` : `<span class="ext">${esc(a.e.toUpperCase())}</span>`}${tag ? `<span class="tag" title="${esc(reason(a))}">${esc(tag)}</span>` : ''}</div>
+    <div class="info">
+      <div class="name" title="${esc(a.n)}">${esc(a.n)}</div>
+      <div class="meta" data-stats>${esc(cardStats(a))}</div>
+      <div class="where" title="${esc(a.dp)}">${esc(libName(a) + (dir ? ' / ' + dir : ''))}</div>
+      <div class="acts"><button type="button" class="btn primary" data-act="talk" title="把这个模型的完整路径放进左边当前会话的输入框，不发送">去沟通</button><button type="button" class="btn" data-act="open">预览</button></div>
+    </div>`;
+  el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', a.dp); e.dataTransfer.effectAllowed = 'copy'; });
+  el.querySelector('[data-act="talk"]').onclick = (e) => goTalk(a, e.currentTarget);
+  el.querySelector('[data-act="open"]').onclick = () => openPreview(a);
+  el.querySelector('.thumb').onclick = () => openPreview(a);
+  cardIo.observe(el);
+  return el;
+}
+
+function renderMore() {
+  const end = Math.min(view.length, shown + PAGE);
+  const frag = document.createDocumentFragment();
+  for (let i = shown; i < end; i++) frag.appendChild(card(view[i]));
+  grid.insertBefore(frag, more);
+  shown = end;
+  if (shown >= view.length) moreIo.unobserve(more);
+}
+
+function apply() {
+  const q = $('q').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const fmt = $('fmt').value;
+  const lib = $('lib').value;
+  const hid = $('hid').getAttribute('aria-pressed') === 'true';
+  const sort = SORTS[$('sort').value] || SORTS.name;
+  const hiddenN = index.assets.filter((a) => a.st && a.st !== 'ok').length;
+  $('hid').textContent = '已隐藏 ' + hiddenN;
+  view = index.assets.filter((a) =>
+    (hid || !a.st || a.st === 'ok') &&
+    (!fmt || a.e === fmt) &&
+    (lib === '' || String(a.L) === lib) &&
+    (!q.length || q.every((w) => (a.n + ' ' + a.r + ' ' + libName(a)).toLowerCase().includes(w))));
+  view.sort(sort);
+  grid.innerHTML = '';
+  grid.appendChild(more);
+  shown = 0;
+  if (!view.length) {
+    const e = document.createElement('div');
+    e.className = 'empty';
+    e.textContent = index.assets.length ? '没有符合条件的素材' : helperOk ? '这些文件夹里还没有 GLB / glTF / FBX / OBJ 模型' : '';
+    grid.insertBefore(e, more);
+    return;
+  }
+  renderMore();
+  moreIo.observe(more);
+}
+for (const id of ['q', 'fmt', 'sort', 'lib']) $(id).addEventListener('input', apply);
+$('hid').onclick = (e) => { const b = e.currentTarget; b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); apply(); };
+
+function updateCard(a) {
+  for (const el of grid.querySelectorAll('.card[data-h="' + a.h + '"]')) {
+    const url = thumbs.get(a.h);
+    const ext = el.querySelector('.thumb .ext');
+    if (url && ext) { const img = document.createElement('img'); img.alt = ''; img.src = url; ext.replaceWith(img); }
+    const st = el.querySelector('[data-stats]');
+    const x = byId.get(el.dataset.id);
+    if (st && x) st.textContent = cardStats(x);
   }
 }
 
-// Reload when the page comes back into view and a scan has finished meanwhile.
-async function checkChanged() {
-  try {
-    const libs = Object.values(await call(() => space.storage.get('libs')) || {});
-    const stamp = libs.sort((p, q) => (p.name < q.name ? -1 : 1)).map((l) => l.id + ':' + (l.scannedAt || 0) + ':' + (l.t || 0)).join('|');
-    if (stamp !== lastStamp) await load();
-  } catch (_) { /* next time */ }
+// ---------- thumbnails: ask the helper for stored ones, render missing ones in the page ----------
+
+const thumbAsk = new Set();
+let thumbTimer = 0;
+const renderQueue = [];
+const queued = new Set();
+
+function wantThumb(a) {
+  if (!a || !a.h || thumbs.has(a.h)) return;
+  if (a.th) { thumbAsk.add(a.h); clearTimeout(thumbTimer); thumbTimer = setTimeout(fetchThumbs, 250); return; }
+  const maxMB = (cfg && cfg.thumbMaxMB) || 10;
+  if (a.s > maxMB * 1048576 || queued.has(a.h) || a.st === 'err') return;
+  queued.add(a.h);
+  renderQueue.push(a);
+  pumpRender();
 }
 
-refresh.onclick = load;
-if (space.ui && space.ui.onVisible) space.ui.onVisible((v) => { if (v !== false) checkChanged(); });
-setInterval(() => { if (document.visibilityState === 'visible') checkChanged(); }, 15000);
-load();
+async function fetchThumbs() {
+  const hs = [...thumbAsk].slice(0, 40);
+  for (const h of hs) thumbAsk.delete(h);
+  if (!hs.length) return;
+  try {
+    const got = await request('thumbs', { hs });
+    for (const [h, url] of Object.entries(got)) {
+      thumbs.set(h, url);
+      for (const a of index.assets) if (a.h === h) { updateCard(a); break; }
+    }
+  } catch (_) { /* thumbnails are optional */ }
+  if (thumbAsk.size) fetchThumbs();
+}
+
+let rendering = false;
+let previewOpen = false;
+async function pumpRender() {
+  if (rendering) return;
+  rendering = true;
+  try {
+    while (renderQueue.length) {
+      while (previewOpen) await new Promise((r) => setTimeout(r, 500));
+      // Visible cards first: the queue is rebuilt from what is on screen now.
+      const a = renderQueue.shift();
+      if (!grid.querySelector('.card[data-h="' + a.h + '"]')) { queued.delete(a.h); continue; }
+      if (thumbs.has(a.h)) continue;
+      let m;
+      try {
+        m = await loadModel(a.p, null);
+        const st = objectStats(m.object, m.animations);
+        const url = await renderThumb(m.object, 192);
+        thumbs.set(a.h, url);
+        for (const x of index.assets) if (x.h === a.h) Object.assign(x, fill(x, st), { th: 1 });
+        updateCard(a);
+        request('putThumb', { h: a.h, url, stats: st }).catch(() => {});
+      } catch (e) {
+        console.warn('thumbnail failed', a.n, e);
+      } finally {
+        if (m) { disposeObject(m.object); m.revoke(); }
+      }
+    }
+  } finally { rendering = false; }
+}
+// Stats measured from the loaded model fill what the quick scan could not read (FBX, Draco sizes).
+function fill(a, st) {
+  const out = {};
+  for (const [k, v] of Object.entries(st)) if (a[k] == null || k === 'mt' || k === 'tx') out[k] = v;
+  return out;
+}
+
+// ---------- 去沟通 ----------
+
+async function goTalk(a, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await request('talk', { p: a.p }, { timeout: 5000 });
+    if (r && r.ok) { toast(r.already ? '这个素材已经在输入框里了' : '已放进左边会话的输入框，补充几句再发送'); return; }
+    const copied = await copyText(a.dp);
+    if (r && r.code === 'busy') toast(copied ? '输入框里有你正在写的内容，没动它；路径已复制，⌘V / Ctrl+V 粘到想放的位置' : '输入框里有你正在写的内容，没动它');
+    else toast(copied ? '没找到打开的会话输入框；路径已复制，到输入框里粘贴' : '没找到打开的会话输入框');
+    if (!copied) showPathBox(a.dp);
+  } catch (e) {
+    const copied = await copyText(a.dp);
+    toast(copied ? '本机助手没应答；路径已复制，到输入框里粘贴' : '本机助手没应答');
+    if (!copied) showPathBox(a.dp);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ---------- scanning ----------
+
+let scanning = false;
+async function scan() {
+  if (scanning || !cfg) return;
+  scanning = true;
+  $('refresh').disabled = true;
+  const t0 = Date.now();
+  setStatus('正在扫描 ' + cfg.folders.filter((f) => f.on !== false).length + ' 个文件夹…', null);
+  try {
+    const res = await request('index', { cfg }, { timeout: 8000, work: 600000, onProgress: (d, t, text) => text && setStatus('正在扫描… ' + text) });
+    index = res;
+    byId = new Map(res.assets.map((a) => [a.id, a]));
+    const libSel = $('lib');
+    const keep = libSel.value;
+    libSel.innerHTML = '<option value="">全部文件夹</option>' + res.libs.map((l) => `<option value="${l.i}">${esc(l.name)}</option>`).join('');
+    libSel.value = keep;
+    libSel.hidden = res.libs.length < 2;
+    const ok = res.assets.filter((a) => a.st === 'ok').length;
+    const bad = res.libs.filter((l) => l.err);
+    setStatus('共 ' + ok + ' 个素材' + (res.assets.length > ok ? '（另有 ' + (res.assets.length - ok) + ' 个重复、旧版本或中间件已隐藏）' : '') +
+      ' · 扫描 ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒，' + (res.changed ? '新增或改动 ' + res.changed + ' 个' : '没有变化') + (res.cut ? ' · 文件太多，只收了前 30000 个' : ''));
+    banner(bad.length ? bad.map((l) => esc(l.name) + '：' + esc(l.err) + '（<code>' + esc(l.path) + '</code>）').join('<br>') : '');
+    apply();
+  } catch (e) {
+    setStatus('扫描没完成：' + (e.message || e));
+    if (e.code === 'no_helper') { helperOk = false; showHelperMissing(); }
+  } finally {
+    scanning = false;
+    $('refresh').disabled = false;
+  }
+}
+
+function showHelperMissing() {
+  banner(HELPER_HOWTO);
+  setStatus('');
+  const b = document.getElementById('retry');
+  if (b) b.onclick = () => boot();
+}
+
+// ---------- settings ----------
+
+const drawer = document.createElement('div');
+drawer.className = 'drawer';
+drawer.hidden = true;
+document.body.appendChild(drawer);
+function openSettings() {
+  drawer.hidden = false;
+  drawer.innerHTML = '<div class="dh"><b>设置</b><button type="button" class="btn" id="dclose">关闭</button></div><div id="dform"></div>';
+  drawer.querySelector('#dclose').onclick = () => { drawer.hidden = true; };
+  createSettings({
+    mount: drawer.querySelector('#dform'),
+    cfg: cfg || { folders: [] },
+    libs: index.libs,
+    onCancel: () => { drawer.hidden = true; },
+    onSave: (saved) => { cfg = saved; drawer.hidden = true; scan(); },
+  });
+}
+$('gear').onclick = openSettings;
+$('refresh').onclick = () => scan();
+
+// ---------- preview ----------
+
+const pv = document.createElement('div');
+pv.className = 'detail';
+pv.hidden = true;
+pv.innerHTML = `
+  <div class="pv-top">
+    <button type="button" class="btn" id="pv-back">← 返回</button>
+    <span class="t" id="pv-title"></span>
+    <button type="button" class="btn primary" id="pv-talk" title="把这个模型的完整路径放进左边当前会话的输入框，不发送">去沟通</button>
+  </div>
+  <div class="pv-body">
+    <div class="pv-stage" id="pv-stage"></div>
+    <div class="pv-tools">
+      <div class="grp" id="pv-modes"></div>
+      <div class="grp">
+        <select id="pv-clip" class="btn" hidden></select>
+        <button type="button" class="btn" id="pv-reset">重置视角</button>
+        <button type="button" class="btn" id="pv-rot" aria-pressed="false">自动旋转</button>
+        <button type="button" class="btn" id="pv-grid" aria-pressed="true">网格</button>
+        <button type="button" class="btn" id="pv-lightbtn" aria-pressed="false">灯光</button>
+        <button type="button" class="btn" id="pv-infobtn" aria-pressed="true">信息</button>
+      </div>
+      <div class="pv-light" id="pv-light" hidden>
+        <label for="pv-li">亮度</label><input id="pv-li" type="range" min="0" max="5" step="0.1" value="1.6">
+        <label for="pv-la">方向</label><input id="pv-la" type="range" min="0" max="360" step="5" value="35">
+        <label for="pv-le">高度</label><input id="pv-le" type="range" min="5" max="90" step="5" value="50">
+        <label for="pv-ev">环境光</label><input id="pv-ev" type="range" min="0" max="3" step="0.1" value="1">
+      </div>
+    </div>
+    <div class="pv-info" id="pv-info"></div>
+    <div class="pv-load" id="pv-load"></div>
+  </div>`;
+document.body.appendChild(pv);
+const q = (id) => pv.querySelector('#' + id);
+let viewer = null;
+let current = null;
+let loadToken = 0;
+
+for (const m of MODES) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'btn';
+  b.dataset.mode = m.id;
+  b.textContent = m.label;
+  b.setAttribute('aria-pressed', String(m.id === 'tex'));
+  b.onclick = () => {
+    for (const x of q('pv-modes').children) x.setAttribute('aria-pressed', String(x === b));
+    if (viewer) viewer.setMode(m.id);
+  };
+  q('pv-modes').appendChild(b);
+}
+const press = (b) => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on)); return on; };
+q('pv-back').onclick = closePreview;
+q('pv-talk').onclick = (e) => current && goTalk(current, e.currentTarget);
+q('pv-reset').onclick = () => viewer && viewer.reset();
+q('pv-rot').onclick = (e) => viewer && viewer.setAutoRotate(press(e.currentTarget));
+q('pv-grid').onclick = (e) => viewer && viewer.setGrid(press(e.currentTarget));
+q('pv-lightbtn').onclick = (e) => { q('pv-light').hidden = !press(e.currentTarget); };
+q('pv-infobtn').onclick = (e) => { q('pv-info').hidden = !press(e.currentTarget); };
+q('pv-li').oninput = (e) => viewer && viewer.setLight({ intensity: +e.target.value });
+q('pv-la').oninput = (e) => viewer && viewer.setLight({ azimuth: +e.target.value });
+q('pv-le').oninput = (e) => viewer && viewer.setLight({ elevation: +e.target.value });
+q('pv-ev').oninput = (e) => viewer && viewer.setLight({ env: +e.target.value });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && previewOpen) closePreview(); });
+
+function maps(object) {
+  let normal = 0, color = 0;
+  object.traverse((o) => {
+    if (!o.isMesh) return;
+    for (const m of [].concat(o.material || [])) { if (m.normalMap) normal++; if (m.map) color++; }
+  });
+  return { normal, color };
+}
+
+function infoTable(a, cell, mp) {
+  const rows = [
+    ['路径', a.dp],
+    ['文件夹', libName(a)],
+    ['格式', a.e.toUpperCase() + ' · ' + fmtBytes(a.s)],
+    ['三角面', fmtNum(a.tr)],
+    ['顶点', fmtNum(a.ve)],
+    ['网格 / 材质', (a.me ?? '—') + ' / ' + (a.ma ?? '—')],
+    ['贴图', a.tx == null ? '—' : a.tx + (a.mt ? '（最大 ' + a.mt + 'px）' : '')],
+  ];
+  if (mp) rows.push(['用上的贴图', (mp.color ? '颜色贴图 ' + mp.color + ' 处' : '无颜色贴图') + ' · ' + (mp.normal ? '法线贴图 ' + mp.normal + ' 处' : '无法线贴图')]);
+  rows.push(['动画', a.an ?? '—'], ['尺寸 X×Y×Z', fmtDims(a.d)]);
+  if (cell) rows.push(['网格 1 格', fmtLen(cell)]);
+  if (a.st && a.st !== 'ok') rows.push(['为什么隐藏', reason(a)]);
+  return '<table>' + rows.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join('') + '</table>';
+}
+
+async function openPreview(a) {
+  current = a;
+  previewOpen = true;
+  pv.hidden = false;
+  q('pv-title').textContent = a.n;
+  q('pv-title').title = a.dp;
+  q('pv-info').innerHTML = infoTable(a);
+  if (!viewer) viewer = createViewer(q('pv-stage'));
+  viewer.clear();
+  const token = ++loadToken;
+  const load = q('pv-load');
+  load.hidden = false;
+  load.className = 'pv-load';
+  load.textContent = '正在读取 ' + a.n + '…';
+  q('pv-clip').hidden = true;
+  try {
+    const m = await loadModel(a.p, (d, t) => { if (token === loadToken && t) load.textContent = '正在读取 ' + fmtBytes(d) + ' / ' + fmtBytes(t); });
+    if (token !== loadToken) { disposeObject(m.object); m.revoke(); return; }
+    load.textContent = '正在显示…';
+    const st = objectStats(m.object, m.animations);
+    Object.assign(a, fill(a, st));
+    const cell = viewer.show(m.object, m.animations);
+    const mode = [...q('pv-modes').children].find((b) => b.getAttribute('aria-pressed') === 'true');
+    viewer.setMode(mode ? mode.dataset.mode : 'tex');
+    q('pv-info').innerHTML = infoTable(a, cell, maps(m.object));
+    const clip = q('pv-clip');
+    if (m.animations.length) {
+      clip.innerHTML = '<option value="-1">不播放动画</option>' + m.animations.map((c, i) => `<option value="${i}">${esc(c.name || '动画 ' + (i + 1))}</option>`).join('');
+      clip.value = '0';
+      clip.hidden = false;
+      clip.onchange = () => viewer.animations(m.animations, Number(clip.value));
+    }
+    load.hidden = true;
+    current._revoke = m.revoke;
+    updateCard(a);
+    if (!thumbs.has(a.h) && a.h) {
+      try {
+        const url = await renderThumb(m.object, 192);
+        thumbs.set(a.h, url);
+        updateCard(a);
+        request('putThumb', { h: a.h, url, stats: st }).catch(() => {});
+      } catch (_) { /* optional */ }
+    }
+  } catch (e) {
+    if (token !== loadToken) return;
+    console.error(e);
+    load.className = 'pv-load err';
+    load.textContent = '打不开这个模型：' + (e.message || e);
+  }
+}
+
+function closePreview() {
+  loadToken++;
+  pv.hidden = true;
+  previewOpen = false;
+  if (viewer) viewer.clear();
+  if (current && current._revoke) { current._revoke(); delete current._revoke; }
+}
+
+// ---------- start ----------
+
+async function boot() {
+  banner('');
+  setStatus('正在连接本机助手…');
+  try {
+    const ping = await request('ping', {}, { timeout: 6000 });
+    helperOk = true;
+    defaults = ping.defaults;
+  } catch (e) {
+    helperOk = false;
+    showHelperMissing();
+    apply();
+    return;
+  }
+  cfg = await loadCfg(defaults);
+  if (!cfg.folders.length) {
+    setStatus('还没设置素材文件夹');
+    apply();
+    openSettings();
+    return;
+  }
+  await scan();
+}
+
+// Keeps the helper answering quickly while this page is open (it slows down when nobody asks).
+setInterval(() => { if (helperOk && document.visibilityState !== 'hidden') request('ping', {}, { timeout: 6000 }).catch(() => {}); }, 120000);
+boot();

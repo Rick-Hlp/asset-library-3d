@@ -1,17 +1,16 @@
-// Shared by both pages: the call limiter, the plugin storage layout, formatting,
-// copying a path, and the searchable asset browser.
-import { fullPath } from './rules.js';
+// Shared by the pages: the call limiter, formatting, copying a path, toasts and the base styles.
 
 export const space = window.space;
 
 // ---------- one limiter for every host call (the host allows a burst of 30, then 10 per second) ----------
 
-let tokens = 24;
+// The helper polls through the same budget (4 a second), so the page keeps to 5 a second (burst 12).
+let tokens = 12;
 let last = performance.now();
 const waiters = [];
 function refill() {
   const now = performance.now();
-  tokens = Math.min(24, tokens + (now - last) / 115);
+  tokens = Math.min(12, tokens + (now - last) / 200);
   last = now;
 }
 function pump() {
@@ -37,75 +36,6 @@ export async function call(fn) {
       await sleep(600 * (attempt + 1));
     }
   }
-}
-
-// ---------- storage layout (scope "user", shared by both pages of this plugin) ----------
-// libs                 { [id]: { id, name, root, entry, docId, scannedAt, count, shown, a: chunks, t: chunks, note } }
-// a.<id>.<n>           [asset]           — at most CHUNK bytes each
-// t.<id>.<n>           { hash: dataURL } — thumbnails
-
-const CHUNK = 200 * 1024;
-const enc = new TextEncoder();
-const bytes = (v) => enc.encode(JSON.stringify(v)).length;
-
-export async function loadLibs() {
-  return (await call(() => space.storage.get('libs'))) || {};
-}
-
-async function loadChunks(prefix, n) {
-  const out = [];
-  for (let i = 0; i < n; i++) out.push(await call(() => space.storage.get(prefix + i)));
-  return out;
-}
-
-export async function loadAssets(lib) {
-  const parts = await loadChunks('a.' + lib.id + '.', lib.a || 0);
-  return parts.flatMap((p) => (Array.isArray(p) ? p : []));
-}
-
-export async function loadThumbs(lib) {
-  const parts = await loadChunks('t.' + lib.id + '.', lib.t || 0);
-  const map = new Map();
-  for (const p of parts) if (p && typeof p === 'object') for (const [k, v] of Object.entries(p)) map.set(k, v);
-  return map;
-}
-
-function split(items, measure) {
-  const chunks = [];
-  let cur = [];
-  let size = 2;
-  for (const it of items) {
-    const s = measure(it) + 1;
-    if (cur.length && size + s > CHUNK) { chunks.push(cur); cur = []; size = 2; }
-    cur.push(it);
-    size += s;
-  }
-  if (cur.length) chunks.push(cur);
-  return chunks;
-}
-
-async function writeChunks(prefix, chunks, oldCount) {
-  for (let i = 0; i < chunks.length; i++) await call(() => space.storage.set(prefix + i, chunks[i]));
-  for (let i = chunks.length; i < oldCount; i++) await call(() => space.storage.remove(prefix + i));
-  return chunks.length;
-}
-
-export async function saveAssets(lib, assets) {
-  const old = lib.a || 0;
-  lib.a = await writeChunks('a.' + lib.id + '.', split(assets, bytes), old);
-}
-
-// Thumbnails share the plugin's 5 MB with everything else; stop adding when a write is refused.
-export async function saveThumbs(lib, map) {
-  const entries = [...map.entries()];
-  const chunks = split(entries, (e) => e[0].length + e[1].length + 6).map((c) => Object.fromEntries(c));
-  lib.t = await writeChunks('t.' + lib.id + '.', chunks, lib.t || 0);
-}
-
-export async function saveLib(lib) {
-  const libs = await loadLibs();
-  libs[lib.id] = lib;
-  await call(() => space.storage.set('libs', libs));
 }
 
 // ---------- formatting ----------
@@ -134,14 +64,10 @@ export function fmtTime(ts) {
   const p = (x) => String(x).padStart(2, '0');
   return d.getMonth() + 1 + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
-export const ST_LABEL = { ok: '', dup: '重复', old: '旧版本', excl: '已排除', err: '读不了' };
+export const ST_LABEL = { ok: '', dup: '重复', old: '旧版本', excl: '中间件', err: '读不了' };
 
 export function esc(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-
-export function pathOf(lib, a) {
-  return fullPath(lib && lib.root, a.r);
 }
 
 // ---------- copy a path (the "去沟通" button) ----------
@@ -174,16 +100,7 @@ export function toast(text) {
   el._t = setTimeout(() => { el.className = ''; }, 2200);
 }
 
-export async function goTalk(lib, a) {
-  const p = pathOf(lib, a);
-  if (await copyText(p)) {
-    toast(lib && lib.root ? '已复制路径，到会话或频道的输入框粘贴即可' : '已复制相对路径（入口文件里没写 root）');
-  } else {
-    showPathBox(p);
-  }
-}
-
-function showPathBox(p) {
+export function showPathBox(p) {
   let box = document.getElementById('pathbox');
   if (!box) {
     box = document.createElement('div');
@@ -246,141 +163,3 @@ button { cursor: pointer; }
 .detail[hidden] { display: none; }
 `;
 
-const SORTS = {
-  name: (p, q) => (p.n < q.n ? -1 : p.n > q.n ? 1 : 0),
-  tris: (p, q) => (q.tr || 0) - (p.tr || 0),
-  size: (p, q) => (q.s || 0) - (p.s || 0),
-};
-
-// opts: { mount, libs: () => libs map, onOpen?(asset) (preview), headExtra?: Element }
-export function createBrowser(opts) {
-  const head = document.createElement('div');
-  head.className = 'head';
-  head.innerHTML = `
-    <div class="row"><h1 id="title">3D 素材库</h1><span id="headx"></span></div>
-    <div class="status muted" id="status"></div>
-    <div class="bar" id="bar" hidden><i></i></div>
-    <div class="row">
-      <input type="search" id="q" placeholder="搜索名称或路径">
-      <select id="lib" title="素材库"></select>
-      <select id="fmt" title="格式"><option value="">全部格式</option><option value="glb">GLB</option><option value="fbx">FBX</option><option value="obj">OBJ</option></select>
-      <select id="sort" title="排序"><option value="name">按名称</option><option value="tris">按面数</option><option value="size">按大小</option></select>
-      <button type="button" class="btn" id="hid" aria-pressed="false" title="显示被去重、旧版本和排除的文件">隐藏项</button>
-    </div>`;
-  const grid = document.createElement('div');
-  grid.className = 'grid';
-  opts.mount.appendChild(head);
-  opts.mount.appendChild(grid);
-  if (opts.headExtra) head.querySelector('#headx').appendChild(opts.headExtra);
-
-  let all = [];           // [{ a, lib }]
-  let thumbs = new Map(); // hash -> dataURL
-  let view = [];
-  let shown = 0;
-  const PAGE = 80;
-  const $ = (id) => head.querySelector('#' + id);
-  const libSel = $('lib');
-
-  const more = document.createElement('div');
-  more.className = 'more';
-  const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) renderMore(); }, { root: grid, rootMargin: '400px' });
-
-  function card({ a, lib }) {
-    const el = document.createElement('div');
-    el.className = 'card' + (a.st && a.st !== 'ok' ? ' dim' : '');
-    el.draggable = true;
-    if (a.h) el.dataset.h = a.h;
-    const th = a.h && thumbs.get(a.h);
-    const tag = ST_LABEL[a.st] || '';
-    const stats = [a.e.toUpperCase()];
-    if (a.tr != null) stats.push(fmtNum(a.tr) + ' 面');
-    if (a.d) stats.push(fmtLen(Math.max(...a.d)));
-    stats.push(fmtBytes(a.s));
-    el.innerHTML = `
-      <div class="thumb" title="${esc(opts.onOpen ? '点开 3D 预览' : '在素材库文件夹页里可以 3D 预览')}">${th ? `<img alt="" loading="lazy" src="${th}">` : `<span class="ext">${esc(a.e.toUpperCase())}</span>`}${tag ? `<span class="tag">${tag}</span>` : ''}</div>
-      <div class="info">
-        <div class="name" title="${esc(a.n)}">${esc(a.n)}</div>
-        <div class="meta" title="${esc(a.r)}">${esc(stats.join(' · '))}</div>
-        <div class="meta" title="${esc(a.r)}">${esc(a.r)}</div>
-        <div class="acts"><button type="button" class="btn primary" data-act="talk" title="复制完整路径，粘到当前会话或频道的输入框">去沟通</button>${opts.onOpen ? '<button type="button" class="btn" data-act="open">预览</button>' : ''}</div>
-      </div>`;
-    el.addEventListener('dragstart', (e) => {
-      const p = pathOf(lib, a);
-      e.dataTransfer.setData('text/plain', p);
-      e.dataTransfer.effectAllowed = 'copy';
-    });
-    el.querySelector('[data-act="talk"]').onclick = () => goTalk(lib, a);
-    if (opts.onOpen) {
-      el.querySelector('[data-act="open"]').onclick = () => opts.onOpen(a, lib);
-      el.querySelector('.thumb').onclick = () => opts.onOpen(a, lib);
-    }
-    return el;
-  }
-
-  function renderMore() {
-    const end = Math.min(view.length, shown + PAGE);
-    const frag = document.createDocumentFragment();
-    for (let i = shown; i < end; i++) frag.appendChild(card(view[i]));
-    grid.insertBefore(frag, more);
-    shown = end;
-    if (shown >= view.length) io.unobserve(more);
-  }
-
-  function apply() {
-    const q = $('q').value.trim().toLowerCase();
-    const fmt = $('fmt').value;
-    const lib = libSel.value;
-    const hid = $('hid').getAttribute('aria-pressed') === 'true';
-    const sort = SORTS[$('sort').value] || SORTS.name;
-    view = all.filter(({ a, lib: l }) =>
-      (hid || !a.st || a.st === 'ok') &&
-      (!fmt || a.e === fmt) &&
-      (!lib || l.id === lib) &&
-      (!q || a.r.toLowerCase().includes(q)));
-    view.sort((x, y) => sort(x.a, y.a));
-    grid.innerHTML = '';
-    grid.appendChild(more);
-    shown = 0;
-    if (!view.length) {
-      const e = document.createElement('div');
-      e.className = 'empty';
-      e.textContent = all.length ? '没有符合条件的素材' : opts.emptyText || '还没有素材';
-      grid.insertBefore(e, more);
-      return;
-    }
-    renderMore();
-    io.observe(more);
-  }
-
-  for (const id of ['q', 'fmt', 'sort', 'lib']) $(id).addEventListener('input', apply);
-  $('hid').onclick = (e) => { const b = e.currentTarget; b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); apply(); };
-
-  return {
-    head,
-    setTitle(t) { $('title').textContent = t; },
-    setStatus(text, frac) {
-      $('status').textContent = text || '';
-      const bar = $('bar');
-      bar.hidden = frac == null;
-      if (frac != null) bar.firstElementChild.style.width = Math.round(frac * 100) + '%';
-    },
-    // items: [{ a, lib }], libs: [{id,name}] for the select (hidden when one)
-    setData(items, th, libs) {
-      all = items;
-      thumbs = th;
-      const keep = libSel.value;
-      libSel.innerHTML = '<option value="">全部素材库</option>' + (libs || []).map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
-      libSel.value = keep;
-      libSel.hidden = !libs || libs.length < 2;
-      apply();
-    },
-    refreshThumb(hash, url) {
-      thumbs.set(hash, url);
-      for (const el of grid.querySelectorAll('.card[data-h="' + hash + '"] .thumb')) {
-        const ext = el.querySelector('.ext');
-        if (ext) { const img = document.createElement('img'); img.alt = ''; img.src = url; ext.replaceWith(img); }
-      }
-    },
-    rerender: apply,
-  };
-}

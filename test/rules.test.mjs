@@ -6,7 +6,7 @@ const t = (name, fn) => { fn(); n++; console.log('ok', name); };
 
 t('model extensions', () => {
   assert.ok(isModel('a.GLB') && isModel('b.fbx') && isModel('c.obj'));
-  assert.ok(!isModel('a.gltf') && !isModel('a.blend') && !isModel('glb'));
+  assert.ok(isModel('a.gltf') && !isModel('a.blend') && !isModel('glb'));
 });
 
 t('numbered assets are not versions', () => {
@@ -64,6 +64,44 @@ t('filters skip hidden, backup and listed folders and intermediate files', () =>
   assert.equal(f.file('ship_WIP.glb', 'ship_WIP.glb'), '中间文件');
   assert.equal(f.file('ship_proxy.glb', 'ship_proxy.glb'), '中间文件');
   assert.equal(f.file('ship.glb', 'ship.glb'), null);
+});
+
+t('generator runs keep only the most finished stage', () => {
+  const a = classify([
+    { r: 'runs/h35-boat-01/packed/raw_clean.packed.glb', h: 'a' },
+    { r: 'runs/h35-boat-01/packed/blender_decimate_12000.packed.glb', h: 'b' },
+    { r: 'runs/h35-boat-01/clean/raw_clean.glb', h: 'c' },
+    { r: 'runs/h35-boat-01/raw/raw.glb', h: 'd' },
+    { r: 'runs/h35-boat-02/raw/raw.glb', h: 'e' },
+  ]);
+  const st = Object.fromEntries(a.map((x) => [x.r, x.st]));
+  assert.equal(st['runs/h35-boat-01/packed/raw_clean.packed.glb'], 'ok');
+  assert.equal(st['runs/h35-boat-01/packed/blender_decimate_12000.packed.glb'], 'ok');
+  assert.equal(st['runs/h35-boat-01/clean/raw_clean.glb'], 'excl');
+  assert.equal(st['runs/h35-boat-01/raw/raw.glb'], 'excl');
+  assert.equal(st['runs/h35-boat-02/raw/raw.glb'], 'ok');
+});
+
+t('decoded copies and build folders are intermediates', () => {
+  const f = makeFilter({});
+  assert.equal(f.file('CHAR-01-底模.decoded-55ffb3126f09.glb', 'x/CHAR-01-底模.decoded-55ffb3126f09.glb'), '中间件（解码副本）');
+  assert.equal(f.dir('dist', 'web/dist'), false);
+  assert.equal(f.dir('model-cache', 'data/model-cache'), false);
+});
+
+t('stage words in Tripo file names keep the compressed pack', () => {
+  const a = classify([
+    { r: 'fish/ANIMAL-harbor-fish-压缩.glb', h: '1' },
+    { r: 'fish/ANIMAL-harbor-fish-绑定.glb', h: '2' },
+    { r: 'fish/ANIMAL-harbor-fish-底模.glb', h: '3' },
+    { r: 'fish/ANIMAL-harbor-fish-动作轨.glb', h: '4' },
+    { r: 'fish/ANIMAL-harbor-fish-绑定动作合包.glb', h: '5' },
+    { r: 'crab/ANIMAL-beach-crab-底模.glb', h: '6' },
+  ]);
+  const st = Object.fromEntries(a.map((x) => [x.r.split('/').pop(), x.st]));
+  assert.equal(st['ANIMAL-harbor-fish-压缩.glb'], 'ok');
+  for (const k of ['绑定', '底模', '动作轨', '绑定动作合包']) assert.equal(st['ANIMAL-harbor-fish-' + k + '.glb'], 'excl', k);
+  assert.equal(st['ANIMAL-beach-crab-底模.glb'], 'ok');
 });
 
 console.log(n + ' tests passed');

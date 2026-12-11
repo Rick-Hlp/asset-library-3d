@@ -10,60 +10,13 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import DRACO_JS from './gen/draco.js';
-import { space, call } from './shared.js';
 import { extOf } from './rules.js';
 
-const READ = 512 * 1024; // the host's largest single read
-
-function b64ToBytes(b64) {
-  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-export async function readRange(rel, offset, len) {
-  const r = await call(() => space.artifact.at(rel).read(offset, len));
-  return { bytes: b64ToBytes(r.base64 || ''), size: r.size };
-}
-
-export async function readAll(rel, onProgress) {
-  const first = await readRange(rel, 0, READ);
-  const out = new Uint8Array(first.size);
-  out.set(first.bytes, 0);
-  let off = first.bytes.length;
-  if (onProgress) onProgress(off, first.size);
-  while (off < first.size) {
-    const r = await readRange(rel, off, READ);
-    if (!r.bytes.length) break;
-    out.set(r.bytes, off);
-    off += r.bytes.length;
-    if (onProgress) onProgress(off, first.size);
-  }
-  if (off < first.size) throw new Error('只读到 ' + off + ' / ' + first.size + ' 字节');
-  return out.buffer;
-}
-
-// ---------- quick GLB stats: only the JSON chunk is read ----------
-
-export async function quickGlb(rel) {
-  const head = await readRange(rel, 0, 20);
-  const dv = new DataView(head.bytes.buffer, head.bytes.byteOffset, head.bytes.byteLength);
-  if (head.bytes.length < 20 || dv.getUint32(0, true) !== 0x46546c67) throw new Error('不是有效的 GLB');
-  const jsonLen = dv.getUint32(12, true);
-  let json = new Uint8Array(0);
-  for (let off = 20; off < 20 + jsonLen;) {
-    const r = await readRange(rel, off, Math.min(READ, 20 + jsonLen - off));
-    if (!r.bytes.length) break;
-    const merged = new Uint8Array(json.length + r.bytes.length);
-    merged.set(json); merged.set(r.bytes, json.length);
-    json = merged;
-    off += r.bytes.length;
-  }
-  const j = JSON.parse(new TextDecoder().decode(json));
-  return glbJsonStats(j);
-}
+// Where model bytes come from: the page sets this to the local helper (src/bus.js).
+// source.readAll(path, onProgress) -> ArrayBuffer; source.list(dir) -> { entries: [{ name, kind, size }] }
+let source = null;
+export function setSource(s) { source = s; }
+export async function readAll(rel, onProgress) { return source.readAll(rel, onProgress); }
 
 export function glbJsonStats(j) {
   const acc = j.accessors || [];
@@ -137,7 +90,7 @@ async function siblingImages(rel, budget) {
   const found = new Map();
   const scan = async (d, depth) => {
     let res;
-    try { res = await call(() => space.artifact.list(d || '.')); } catch (_) { return; }
+    try { res = await source.list(d); } catch (_) { return; }
     for (const e of res.entries || []) {
       if (e.kind === 'file' && IMG_EXT.includes(extOf(e.name)) && !found.has(e.name.toLowerCase())) found.set(e.name.toLowerCase(), { rel: join(d, e.name), size: e.size });
       else if (e.kind === 'dir' && depth < 1 && /^(tex|texture|textures|maps|images|材质|贴图)$/i.test(e.name)) await scan(join(d, e.name), depth + 1);
@@ -181,20 +134,63 @@ function imgTextures(parser) {
 }
 
 // Returns { object, animations, revoke() }.
+// A .gltf with its .bin files beside it, packed into one GLB in memory (the sandbox cannot fetch
+// the separate files the loader would ask for; images still come through the URL modifier).
+async function gltfToGlb(buf, rel) {
+  const j = JSON.parse(new TextDecoder().decode(buf));
+  const dir = dirOf(rel);
+  const parts = [];
+  let total = 0;
+  for (const b of j.buffers || []) {
+    let bytes = new Uint8Array(0);
+    if (b.uri && b.uri.startsWith('data:')) {
+      const bin = atob(b.uri.slice(b.uri.indexOf(',') + 1));
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else if (b.uri) bytes = new Uint8Array(await readAll(join(dir, decodeURIComponent(b.uri).replace(/\\/g, '/'))));
+    total += (4 - (total % 4)) % 4;
+    parts.push({ off: total, bytes });
+    total += bytes.length;
+  }
+  for (const v of j.bufferViews || []) { v.byteOffset = (v.byteOffset || 0) + (parts[v.buffer || 0] ? parts[v.buffer || 0].off : 0); v.buffer = 0; }
+  j.buffers = total ? [{ byteLength: total }] : [];
+  let json = new TextEncoder().encode(JSON.stringify(j));
+  const jpad = (4 - (json.length % 4)) % 4;
+  const bpad = (4 - (total % 4)) % 4;
+  const len = 12 + 8 + json.length + jpad + (total ? 8 + total + bpad : 0);
+  const out = new Uint8Array(len);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true); dv.setUint32(4, 2, true); dv.setUint32(8, len, true);
+  dv.setUint32(12, json.length + jpad, true); dv.setUint32(16, 0x4e4f534a, true);
+  out.set(json, 20);
+  out.fill(0x20, 20 + json.length, 20 + json.length + jpad);
+  if (total) {
+    const o = 20 + json.length + jpad;
+    dv.setUint32(o, total + bpad, true); dv.setUint32(o + 4, 0x004e4942, true);
+    for (const p of parts) out.set(p.bytes, o + 8 + p.off);
+  }
+  return out.buffer;
+}
+
+// Returns { object, animations, revoke() }.
 export async function loadModel(rel, onProgress, { textures = true } = {}) {
   const ext = extOf(rel);
-  const buf = await readAll(rel, onProgress);
-  if (ext === 'glb') {
+  let buf = await readAll(rel, onProgress);
+  if (ext === 'glb' || ext === 'gltf') {
+    if (ext === 'gltf') buf = await gltfToGlb(buf, rel);
+    // Images a glTF keeps in files of their own come through the URL modifier like FBX/OBJ ones.
+    const ext2 = ext === 'gltf' || /"uri"\s*:\s*"(?!data:)/.test(new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(buf.byteLength, 1 << 20))));
+    const urls = textures && ext2 ? await siblingImages(rel, 64 * 1048576) : new Map();
     const draco = new InlineDracoLoader();
     draco.setDecoderPath('inline/');
     draco.setDecoderConfig({ type: 'js' });
-    const loader = new GLTFLoader();
+    const loader = new GLTFLoader(managerFor(urls));
     loader.setDRACOLoader(draco);
     loader.setMeshoptDecoder(MeshoptDecoder);
     loader.register(imgTextures);
     try {
       const g = await loader.parseAsync(buf, '');
-      return { object: g.scene, animations: g.animations || [], revoke() {} };
+      return { object: g.scene, animations: g.animations || [], revoke() { for (const u of urls.values()) URL.revokeObjectURL(u); } };
     } finally { draco.dispose(); }
   }
   const urls = textures ? await siblingImages(rel, 64 * 1048576) : new Map();

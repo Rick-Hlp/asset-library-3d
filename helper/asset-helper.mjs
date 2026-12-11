@@ -1,0 +1,394 @@
+#!/usr/bin/env node
+// 3D 素材库 · 本机助手 (asset helper).
+//
+// The plugin's page runs in Mira's sandbox: it can reach only the plugin's own storage, never the
+// disk or the composer. This small program runs beside Mira on the same computer, as the same user,
+// and answers the page's requests through that storage:
+//
+//   page  ── storage.set q.<id> {op, args} ──▶  helper (polls)
+//   page  ◀── r.<id> {ok, data | n chunks} ──  helper; big answers stream through c.<id>.<slot>,
+//                                             the page acknowledges progress in a.<id>
+//
+// It only reads: model files (and the textures beside them) inside the folders the person listed.
+// It writes only its own data folder (index cache, thumbnails) and, for 「去沟通」, the composer text.
+//
+// Run with any Node 22+ or with Mira's own runtime:
+//   macOS:   ELECTRON_RUN_AS_NODE=1 /Applications/Mira.app/Contents/MacOS/Mira helper/asset-helper.mjs
+//   Windows: set ELECTRON_RUN_AS_NODE=1 && "%LOCALAPPDATA%\Programs\Mira\Mira.exe" helper\asset-helper.mjs
+// `node helper/install.mjs` sets it to start at login.
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Host } from './host.mjs';
+import { scan, slash, nativePath } from './scan.mjs';
+import { createTalker } from './talk.mjs';
+
+export const VERSION = '0.2.0';
+const APP_ID = 'assetshelf';
+const SLOT_CHARS = 248000;      // one storage value holds at most 256 KB
+const WINDOW = 12;              // chunks in flight per answer (~2.2 MB of a model, 3 MB stored)
+const MAX_FILE = 400 * 1048576; // refuse to stream anything bigger
+const READ_EXTS = new Set(['glb', 'gltf', 'fbx', 'obj', 'mtl', 'bin', 'png', 'jpg', 'jpeg', 'webp', 'tga', 'bmp', 'gif', 'ktx2', 'dds']);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function dataDir() {
+  if (process.env.ASSET_HELPER_DATA) return process.env.ASSET_HELPER_DATA;
+  if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'asset-library-3d');
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'asset-library-3d');
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'asset-library-3d');
+}
+
+const DATA = dataDir();
+const THUMBS = path.join(DATA, 'thumbs');
+fs.mkdirSync(THUMBS, { recursive: true });
+const LOG = path.join(DATA, 'helper.log');
+function log(...a) {
+  const line = new Date().toISOString() + ' ' + a.join(' ');
+  console.log(line);
+  try {
+    if (fs.existsSync(LOG) && fs.statSync(LOG).size > 2 * 1048576) fs.renameSync(LOG, LOG + '.1');
+    fs.appendFileSync(LOG, line + '\n');
+  } catch (_) { /* logging is best effort */ }
+}
+
+function readJson(f, dflt) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { return dflt; } }
+function writeJson(f, v) { const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(v)); fs.renameSync(t, f); }
+
+// config.json (optional, made by install.mjs): { defaults: { folders: [{ path, name }] }, seeds: [{ meta, thumbs }] }
+const CONFIG = readJson(path.join(DATA, 'config.json'), {});
+const cacheFile = path.join(DATA, 'index-cache.json');
+const cache = new Map(Object.entries(readJson(cacheFile, {})));
+let lastIndex = { assets: [], libs: [] };
+// The folders of the last scan, so a restarted helper serves files before the page scans again.
+const rootsFile = path.join(DATA, 'roots.json');
+let roots = readJson(rootsFile, []);
+
+// ---------- thumbnails (by content hash, so identical copies share one) ----------
+
+const thumbPath = (h) => path.join(THUMBS, h.replace(/[^0-9a-f]/gi, '').slice(0, 16) + '.img');
+const hasThumb = (h) => !!h && fs.existsSync(thumbPath(h));
+const statsFile = path.join(DATA, 'render-stats.json');
+const renderStats = readJson(statsFile, {}); // hash -> stats measured by the page's renderer
+
+// Thumbnails rendered earlier by the 3d-assets-catalog work: { id: { ok, file, tris, size } } + <id>.jpg
+function seedThumbs(assets) {
+  let n = 0;
+  for (const seed of CONFIG.seeds || []) {
+    const meta = readJson(seed.meta, null);
+    if (!meta) continue;
+    const byFile = new Map();
+    for (const [id, m] of Object.entries(meta)) if (m && m.ok && m.file) byFile.set(slash(m.file), { id, m });
+    for (const a of assets) {
+      if (!a.h || hasThumb(a.h)) continue;
+      const hit = byFile.get(a.p);
+      if (!hit) continue;
+      const jpg = path.join(seed.thumbs, hit.id + '.jpg');
+      try {
+        const b64 = fs.readFileSync(jpg).toString('base64');
+        fs.writeFileSync(thumbPath(a.h), 'data:image/jpeg;base64,' + b64);
+        n++;
+      } catch (_) { /* no picture for it */ }
+    }
+  }
+  if (n) log('导入了 ' + n + ' 张已有缩略图');
+}
+
+// ---------- requests ----------
+
+function within(p) {
+  const abs = path.resolve(p);
+  const rel = (r) => { const x = path.relative(r, abs); return x && !x.startsWith('..') && !path.isAbsolute(x); };
+  return roots.some((r) => rel(r));
+}
+
+async function readable(p) {
+  const abs = path.resolve(String(p || ''));
+  const ext = path.extname(abs).slice(1).toLowerCase();
+  if (!READ_EXTS.has(ext)) throw Object.assign(new Error('只读模型和贴图文件'), { code: 'denied' });
+  if (!within(abs)) throw Object.assign(new Error('不在设置的素材文件夹里'), { code: 'denied' });
+  const real = await fsp.realpath(abs);
+  if (real !== abs && !within(real)) throw Object.assign(new Error('链接指到了素材文件夹外面'), { code: 'denied' });
+  const st = await fsp.stat(real);
+  if (!st.isFile()) throw Object.assign(new Error('不是文件'), { code: 'missing' });
+  if (st.size > MAX_FILE) throw Object.assign(new Error('文件太大（' + Math.round(st.size / 1048576) + ' MB）'), { code: 'too_large' });
+  return { abs: real, size: st.size };
+}
+
+const ops = {
+  async ping() {
+    return { v: VERSION, platform: process.platform, sep: path.sep, defaults: CONFIG.defaults || null, data: nativePath(DATA) };
+  },
+
+  async index(args, progress) {
+    const cfg = args && args.cfg ? args.cfg : CONFIG.defaults || {};
+    const folders = (cfg.folders || []).filter((f) => f && String(f.path || '').trim());
+    roots = folders.filter((f) => f.on !== false).map((f) => path.resolve(String(f.path).trim()));
+    writeJson(rootsFile, roots);
+    const res = await scan(folders, cache, { exclude: cfg.exclude || [], skipWords: cfg.skipWords || [], skipDirs: cfg.skipDirs || [] }, progress);
+    writeJson(cacheFile, Object.fromEntries(cache));
+    seedThumbs(res.assets);
+    for (const a of res.assets) {
+      if (hasThumb(a.h)) a.th = 1;
+      const rs = a.h && renderStats[a.h];
+      if (rs) for (const [k, v] of Object.entries(rs)) if (a[k] == null) a[k] = v;
+    }
+    lastIndex = res;
+    log('扫描完成：' + res.assets.length + ' 个模型，变化 ' + res.changed + '，用时 ' + res.ms + ' ms');
+    return res;
+  },
+
+  async file(args) {
+    const { abs, size } = await readable(args.p);
+    return { bytes: await fsp.readFile(abs), meta: { size } };
+  },
+
+  async list(args) {
+    const dir = path.resolve(String(args.d || ''));
+    if (!within(path.join(dir, 'x')) && !roots.includes(dir)) throw Object.assign(new Error('不在设置的素材文件夹里'), { code: 'denied' });
+    const out = [];
+    for (const e of await fsp.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      if (e.name.startsWith('.')) continue;
+      if (e.isDirectory()) out.push({ name: e.name, kind: 'dir' });
+      else if (e.isFile()) {
+        const ext = path.extname(e.name).slice(1).toLowerCase();
+        if (!READ_EXTS.has(ext)) continue;
+        let size = 0;
+        try { size = (await fsp.stat(path.join(dir, e.name))).size; } catch (_) { /* gone */ }
+        out.push({ name: e.name, kind: 'file', size });
+      }
+      if (out.length >= 2000) break;
+    }
+    return { entries: out };
+  },
+
+  async thumbs(args) {
+    const out = {};
+    let size = 0;
+    for (const h of (args.hs || []).slice(0, 200)) {
+      if (!hasThumb(h)) continue;
+      const v = fs.readFileSync(thumbPath(h), 'utf8');
+      if (size + v.length > 3 * 1048576) break;
+      out[h] = v;
+      size += v.length;
+    }
+    return out;
+  },
+
+  async putThumb(args) {
+    const h = String(args.h || '');
+    const url = String(args.url || '');
+    if (!/^[0-9a-f]{8,}$/i.test(h) || !/^data:image\/(webp|jpeg|png);base64,/.test(url) || url.length > 400000) throw Object.assign(new Error('缩略图格式不对'), { code: 'invalid' });
+    fs.writeFileSync(thumbPath(h), url);
+    if (args.stats && typeof args.stats === 'object') { renderStats[h] = args.stats; writeJson(statsFile, renderStats); }
+    return { ok: true };
+  },
+
+  async talk(args) {
+    const a = lastIndex.assets.find((x) => x.p === args.p);
+    const p = a ? a.dp : nativePath(path.resolve(String(args.p || '')));
+    if (!a && !within(p)) throw Object.assign(new Error('不在设置的素材文件夹里'), { code: 'denied' });
+    return talker.insert(p);
+  },
+};
+
+// ---------- the storage bus ----------
+
+const host = new Host(log);
+const talker = createTalker(host, log);
+const streams = new Map(); // `${pid}\n${id}` -> stream
+const seenReq = new Set();
+
+async function answer(pid, id, op, args) {
+  const fn = ops[op];
+  let result;
+  let pchain = Promise.resolve();
+  let plast = 0;
+  const progress = (text) => {
+    if (Date.now() - plast < 700) return;
+    plast = Date.now();
+    pchain = pchain.then(() => host.set(pid, 'p.' + id, { text, t: Date.now() })).catch(() => {});
+  };
+  try {
+    if (!fn) throw Object.assign(new Error('unknown op ' + op), { code: 'invalid' });
+    result = await fn(args || {}, progress);
+  } catch (e) {
+    await host.set(pid, 'r.' + id, { ok: false, code: e.code || 'error', err: String(e.message || e) }).catch(() => {});
+    return;
+  }
+  await pchain;
+  if (plast) await host.remove(pid, 'p.' + id).catch(() => {});
+  let buf, meta = {}, bin = false;
+  if (result && Buffer.isBuffer(result.bytes)) { buf = result.bytes; meta = result.meta || {}; bin = true; }
+  else buf = Buffer.from(JSON.stringify(result === undefined ? null : result), 'utf8');
+  const b64 = buf.toString('base64');
+  if (b64.length <= SLOT_CHARS) { await host.set(pid, 'r.' + id, { ok: true, bin, meta, inline: b64 }); return; }
+  const n = Math.ceil(b64.length / SLOT_CHARS);
+  const s = { pid, id, b64, n, sent: 0, acked: 0, at: Date.now(), done: false, t0: Date.now(), calls: 0 };
+  streams.set(pid + '\n' + id, s);
+  try {
+    await pushChunks(s);
+    await host.set(pid, 'r.' + id, { ok: true, bin, meta, n, w: WINDOW, size: buf.length });
+    wakeStreams();
+  } catch (e) {
+    await finish(s);
+    await host.set(pid, 'r.' + id, { ok: false, code: e.code || 'error', err: '传输失败：' + (e.message || e) }).catch(() => {});
+  }
+}
+
+const noFn = new Set();
+// Writes kv (null removes) and reads `read` back, in one bridge call when the plugin's function works.
+async function putMany(pid, kv, read = []) {
+  if (!noFn.has(pid)) {
+    try {
+      await host.fnBudget(Object.keys(kv).length + read.length);
+      const r = await host.plugin(pid, 'fn.call', { name: 'put', args: { kv, read } });
+      return (r && r.read) || {};
+    } catch (e) {
+      if (e.code === 'rate_limited' || e.code === 'too_large') throw e;
+      noFn.add(pid); log(pid + ' 没有批量写入，改逐条写：' + e.message);
+    }
+  }
+  for (const [k, v] of Object.entries(kv)) await (v === null ? host.remove(pid, k) : host.set(pid, k, v));
+  const out = {};
+  for (const k of read) out[k] = await host.get(pid, k);
+  return out;
+}
+
+// One step of a stream: send what the window allows (at most 3 chunks: a function takes 1 MB) and
+// learn the page's acknowledgement in the same call.
+async function pushChunks(s) {
+  const kv = {};
+  let k = 0;
+  while (s.sent + k < s.n && s.sent + k < s.acked + WINDOW && k < 3) {
+    const i = s.sent + k;
+    kv['c.' + s.id + '.' + (i % WINDOW)] = { i, d: s.b64.slice(i * SLOT_CHARS, (i + 1) * SLOT_CHARS) };
+    k++;
+  }
+  // The acknowledgement is read only when the window is full (each storage access counts against
+  // the plugin's function budget of 20 a second).
+  const full = s.sent + k >= Math.min(s.n, s.acked + WINDOW);
+  if (!k && !full) return 0;
+  s.calls++;
+  const got = await putMany(s.pid, kv, full ? ['a.' + s.id] : []);
+  const ack = got['a.' + s.id];
+  if (typeof ack === 'number' && ack > s.acked) s.acked = ack;
+  s.sent += k;
+  if (k || ack > 0) s.at = Date.now();
+  return k;
+}
+
+async function finish(s) {
+  streams.delete(s.pid + '\n' + s.id);
+  const keys = ['r.' + s.id, 'a.' + s.id];
+  for (let k = 0; k < Math.min(WINDOW, s.n); k++) keys.push('c.' + s.id + '.' + k);
+  for (let i = 0; i < keys.length; i += 12) await putMany(s.pid, Object.fromEntries(keys.slice(i, i + 12).map((k) => [k, null]))).catch(() => {});
+  if (process.env.ASSET_HELPER_DEBUG) log('传完 ' + s.id + '：' + s.n + ' 块，' + (Date.now() - s.t0) + ' ms，写块调用 ' + s.calls + ' 次');
+}
+
+async function tickStreams() {
+  let moved = false;
+  for (const s of [...streams.values()]) {
+    const before = s.acked;
+    const k = await pushChunks(s).catch(() => 0);
+    if (k || s.acked > before) moved = true;
+    if (s.acked >= s.n) { await finish(s); continue; }
+    if (Date.now() - s.at > 90000) { log('传输超时放弃 ' + s.id); await finish(s); }
+  }
+  return moved;
+}
+
+// Old answers a closed page never collected (and requests nobody served) do not pile up.
+async function sweep(pid, keys) {
+  const now = Date.now();
+  for (const k of keys) {
+    if (!/^[rpq]\./.test(k)) continue;
+    const id = k.slice(2).split('.')[0];
+    if ([...streams.values()].some((s) => s.id === id)) continue;
+    const t = parseInt(id.split('-')[0], 36);
+    if (isFinite(t) && now - t > 10 * 60000) await host.remove(pid, k).catch(() => {});
+  }
+}
+
+let lastBusy = 0;
+let wake = null;
+function wakeStreams() { if (wake) { const w = wake; wake = null; w(); } }
+
+// While answers are streaming, keep them moving and look for new requests every ~300 ms.
+async function streamLoop() {
+  const until = Date.now() + 700;
+  while (streams.size && Date.now() < until) {
+    const moved = await tickStreams();
+    if (!moved) await new Promise((r) => { wake = r; setTimeout(r, 40); });
+  }
+  lastBusy = Date.now();
+}
+const noTake = new Set(); // plugin copies without the take function (older versions)
+async function tick(pid) {
+  const takeOk = !noTake.has(pid);
+  let q = {}, keys = [];
+  if (takeOk) {
+    try {
+      await host.fnBudget(4);
+      const r = await host.plugin(pid, 'fn.call', { name: 'take', args: {} });
+      q = r.q || {}; keys = r.keys || [];
+    } catch (e) {
+      if (e.code === 'rate_limited') return [];
+      noTake.add(pid); log(pid + ' 没有批量取请求，改逐条取：' + e.message);
+    }
+  }
+  if (noTake.has(pid)) {
+    keys = await host.keys(pid);
+    for (const k of keys) if (k.startsWith('q.')) { q[k] = await host.get(pid, k); await host.remove(pid, k).catch(() => {}); }
+  }
+  for (const [k, v] of Object.entries(q)) {
+    const id = k.slice(2);
+    const tag = pid + '\n' + id;
+    if (seenReq.has(tag)) continue;
+    seenReq.add(tag);
+    lastBusy = Date.now();
+    if (!v || typeof v !== 'object') continue;
+    answer(pid, id, v.op, v.args).catch((e) => log('应答失败', v.op, e.message));
+  }
+  return keys;
+}
+
+async function main() {
+  log('3D 素材库本机助手 ' + VERSION + ' 启动，数据目录 ' + DATA);
+  let pids = [];
+  let pidsAt = 0;
+  let sweepAt = 0;
+  for (;;) {
+    try {
+      if (!host.connected) {
+        if (!(await host.connect())) { await sleep(5000); continue; }
+        pidsAt = 0;
+      }
+      if (Date.now() - pidsAt > 30000) {
+        const next = await host.pluginIds(APP_ID);
+        if (next.join() !== pids.join()) log('服务的插件：' + (next.join('、') || '（没找到，插件装好并打开后会自动连上）'));
+        pids = next;
+        pidsAt = Date.now();
+        noTake.clear(); noFn.clear(); // an updated copy may have the batch functions now
+      }
+      for (const pid of pids) {
+        const keys = await tick(pid);
+        if (Date.now() - sweepAt > 60000) { await sweep(pid, keys); }
+      }
+      if (Date.now() - sweepAt > 60000) sweepAt = Date.now();
+      if (streams.size) { await streamLoop(); continue; }
+      if (seenReq.size > 5000) seenReq.clear();
+      const idle = Date.now() - lastBusy;
+      // A page that is open pings every two minutes, so clicks get answered within ~0.4 s.
+      await sleep(idle < 600000 ? 500 : 2000);
+    } catch (e) {
+      if (/is not loaded/.test(String(e.message))) { pidsAt = 0; continue; }
+      log('出错：' + (e.message || e));
+      await sleep(2000);
+    }
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+export { main, ops };
