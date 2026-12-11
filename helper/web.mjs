@@ -34,7 +34,7 @@ export async function startWeb({ dataDir, webDir, handlers, log }) {
       if (!u.pathname.startsWith(prefix)) return send(res, 404, 'not found');
       const p = u.pathname.slice(prefix.length);
       const q = (k) => u.searchParams.get(k) || '';
-      if (req.method === 'GET' && (p === '' || p === 'viewer.html' || p === 'viewer.js')) {
+      if (req.method === 'GET' && (p === '' || p === 'viewer.html' || p === 'viewer.js' || p === 'library.html' || p === 'library.js')) {
         const f = path.join(webDir, p || 'viewer.html');
         return send(res, 200, fs.readFileSync(f), TYPES[path.extname(f)]);
       }
@@ -53,6 +53,8 @@ export async function startWeb({ dataDir, webDir, handlers, log }) {
       if (req.method === 'POST' && p === 'api/look') return json(res, await handlers.look(await body(req)));
       if (req.method === 'POST' && p === 'api/thumb') return json(res, await handlers.thumb(await body(req)));
       if (req.method === 'POST' && p === 'api/talk') return json(res, await handlers.talk(await body(req)));
+      if (req.method === 'POST' && p === 'api/op') return json(res, await handlers.op(await body(req)));
+      if (req.method === 'POST' && p === 'api/storage') return json(res, await handlers.storage(await body(req)));
       send(res, 404, 'not found');
     } catch (e) {
       send(res, e.code === 'denied' ? 403 : e.code === 'missing' || e.code === 'ENOENT' ? 404 : 500, String(e.message || e));
@@ -66,5 +68,5 @@ export async function startWeb({ dataDir, webDir, handlers, log }) {
   if (!port) { await new Promise((r) => server.listen(0, '127.0.0.1', r)); port = server.address().port; }
   if (cfg.port !== port) { cfg.port = port; fs.writeFileSync(cfgFile, JSON.stringify(cfg)); }
   log('本机预览服务：http://localhost:' + port + '/v/…/');
-  return { port, url: (id) => 'http://localhost:' + port + prefix + 'viewer.html?id=' + encodeURIComponent(id) };
+  return { port, url: (id) => 'http://localhost:' + port + prefix + 'viewer.html?id=' + encodeURIComponent(id), library: () => 'http://localhost:' + port + prefix + 'library.html' };
 }

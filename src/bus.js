@@ -52,6 +52,16 @@ export class BusError extends Error {
 
 // opts: { timeout (ms the helper may take to start answering), onProgress(done, total, text) }
 export async function request(op, args, opts = {}) {
+  // Outside the plugin frame (the full-speed page the helper serves): straight to the helper.
+  const web = window.__ASSET_WEB__;
+  if (web) {
+    if (op === 'file') {
+      const r = await fetch(web.base + 'file?p=' + encodeURIComponent(args.p));
+      if (!r.ok) throw new BusError('error', (await r.text()) || '读不了这个文件');
+      return { bytes: new Uint8Array(await r.arrayBuffer()), meta: {} };
+    }
+    try { return await web.post('api/op', { op, args: args || {} }); } catch (e) { throw new BusError(e.code || 'error', e.message); }
+  }
   const id = newId();
   const timeout = opts.timeout || 12000;
   await call(() => space.storage.set('q.' + id, { op, args: args || {}, t: Date.now() }));

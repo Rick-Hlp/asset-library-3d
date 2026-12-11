@@ -13,4 +13,5 @@ const common = {
 await build({ ...common, entryPoints: ['src/rail.js'], outfile: 'pro.mira/ui/rail.js' });
 await build({ ...common, entryPoints: ['src/settings.js'], outfile: 'pro.mira/ui/settings.js' });
 await build({ ...common, entryPoints: ['src/viewer-web.js'], outfile: 'helper/web/viewer.js' });
+await build({ ...common, entryPoints: ['src/library-web.js'], outfile: 'helper/web/library.js' });
 console.log('built pro.mira/ui/rail.js, pro.mira/ui/settings.js, helper/web/viewer.js');

@@ -52,7 +52,7 @@ fs.mkdirSync(path.join(app, 'helper'), { recursive: true });
 fs.mkdirSync(path.join(app, 'src'), { recursive: true });
 for (const f of ['asset-helper.mjs', 'host.mjs', 'scan.mjs', 'talk.mjs', 'web.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(app, 'helper', f));
 fs.mkdirSync(path.join(app, 'helper', 'web'), { recursive: true });
-for (const f of ['viewer.html', 'viewer.js']) fs.copyFileSync(path.join(HERE, 'web', f), path.join(app, 'helper', 'web', f));
+for (const f of ['viewer.html', 'viewer.js', 'library.html', 'library.js']) fs.copyFileSync(path.join(HERE, 'web', f), path.join(app, 'helper', 'web', f));
 fs.copyFileSync(path.join(ROOT, 'src', 'rules.js'), path.join(app, 'src', 'rules.js'));
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ type: 'module', private: true }) + '\n');
 

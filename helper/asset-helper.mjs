@@ -255,7 +255,47 @@ const webHandlers = {
     return ops.putThumb(b);
   },
   talk: (b) => ops.talk(b),
+  // The full-speed library page calls the same operations the plugin page sends over the bus.
+  async op({ op, args }) {
+    if (!['ping', 'index', 'thumbs', 'putThumb', 'talk', 'open', 'list'].includes(op)) throw Object.assign(new Error('unknown op'), { code: 'invalid' });
+    return ops[op](args || {}, () => {});
+  },
+  // ... and shares the plugin's own settings (its storage key `cfg`).
+  async storage({ op, key, value }) {
+    const pid = livePids[0];
+    if (!pid) throw Object.assign(new Error('插件没装或没开'), { code: 'no_plugin' });
+    if (key !== undefined && key !== 'cfg') throw Object.assign(new Error('只能读写设置'), { code: 'denied' });
+    if (op === 'get') return { value: await host.get(pid, 'cfg') };
+    if (op === 'set') { await host.set(pid, 'cfg', value); return { ok: true }; }
+    if (op === 'remove') { await host.remove(pid, 'cfg'); return { ok: true }; }
+    return { keys: (await host.keys(pid)).filter((k) => k === 'cfg') };
+  },
 };
+let livePids = [];
+
+// Mira opens a pinned plugin page with the opener of the view that registered last. Once the
+// 「会话」 page has been shown it stays mounted (hidden, inert) and keeps that opener, so the right-bar
+// button then opens the library inside the hidden page and nothing appears. Watch for that: a library
+// tab that appears inside a hidden view is closed and the full-speed library opens beside the
+// conversation instead. A library tab left hidden by switching views is closed quietly, so the next
+// click is seen again.
+const HIDDEN_TAB = '[inert] [role=tab][title*="3D 素材库"]';
+const SHOWN_TAB = '[role=tab][title*="3D 素材库"]:not([inert] *):not([hidden] *)';
+let tabSeen = null; // unknown until the first look (a tab left from before a restart is not a click)
+async function watchHiddenOpen() {
+  if (!web || !host.connected) return;
+  const hidden = (await host.interact({ action: 'read', selector: HIDDEN_TAB })).ok;
+  const shown = (await host.interact({ action: 'read', selector: SHOWN_TAB })).ok;
+  const fresh = !!tabSeen && hidden && !tabSeen.hidden && !tabSeen.shown;
+  tabSeen = { hidden, shown };
+  if (!hidden) return;
+  const close = await host.interact({ action: 'click', selector: HIDDEN_TAB + ' button' });
+  if (!close.ok) log('关不掉隐藏页里的素材库标签：' + (close.error || ''));
+  tabSeen.hidden = false;
+  if (!fresh) return;
+  const r = await host.interact({ action: 'ui', command: 'preview.open', value: web.library() });
+  log(r.ok ? '素材库开在了看不见的「会话」页，已改在当前页旁边打开' : '旁边打开素材库失败：' + (r.error || ''));
+}
 const streams = new Map(); // `${pid}\n${id}` -> stream
 const seenReq = new Set();
 
@@ -419,6 +459,7 @@ async function main() {
   let pids = [];
   let pidsAt = 0;
   let sweepAt = 0;
+  let watchAt = 0;
   for (;;) {
     try {
       if (!host.connected) {
@@ -429,6 +470,7 @@ async function main() {
         const next = await host.pluginIds(APP_ID);
         if (next.join() !== pids.join()) log('服务的插件：' + (next.join('、') || '（没找到，插件装好并打开后会自动连上）'));
         pids = next;
+        livePids = next;
         pidsAt = Date.now();
         noTake.clear(); noFn.clear(); // an updated copy may have the batch functions now
       }
@@ -437,11 +479,12 @@ async function main() {
         if (Date.now() - sweepAt > 60000) { await sweep(pid, keys); }
       }
       if (Date.now() - sweepAt > 60000) sweepAt = Date.now();
+      if (Date.now() - watchAt > 600) { watchAt = Date.now(); await watchHiddenOpen().catch(() => {}); }
       if (streams.size) { await streamLoop(); continue; }
       if (seenReq.size > 5000) seenReq.clear();
       const idle = Date.now() - lastBusy;
       // A page that is open pings every two minutes, so clicks get answered within ~0.4 s.
-      await sleep(idle < 600000 ? 500 : 2000);
+      await sleep(idle < 600000 ? 500 : 700);
     } catch (e) {
       if (/is not loaded/.test(String(e.message))) { pidsAt = 0; continue; }
       log('出错：' + (e.message || e));
