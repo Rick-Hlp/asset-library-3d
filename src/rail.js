@@ -152,8 +152,8 @@ function card(a) {
     </div>`;
   el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', a.dp); e.dataTransfer.effectAllowed = 'copy'; });
   el.querySelector('[data-act="talk"]').onclick = (e) => goTalk(a, e.currentTarget);
-  el.querySelector('[data-act="open"]').onclick = () => openPreview(a);
-  el.querySelector('.thumb').onclick = () => openPreview(a);
+  el.querySelector('[data-act="open"]').onclick = () => preview(a);
+  el.querySelector('.thumb').onclick = () => preview(a);
   cardIo.observe(el);
   return el;
 }
@@ -212,21 +212,22 @@ function updateCard(a) {
 
 const thumbAsk = new Set();
 let thumbTimer = 0;
-const renderQueue = [];
-const queued = new Set();
 
 function wantThumb(a) {
   if (!a || !a.h || thumbs.has(a.h)) return;
-  if (a.th) { thumbAsk.add(a.h); clearTimeout(thumbTimer); thumbTimer = setTimeout(fetchThumbs, 250); return; }
-  const maxMB = (cfg && cfg.thumbMaxMB) || 10;
-  if (a.s > maxMB * 1048576 || queued.has(a.h) || a.st === 'err') return;
-  queued.add(a.h);
-  renderQueue.push(a);
-  pumpRender();
+  thumbAsk.add(a.h);
+  clearTimeout(thumbTimer);
+  thumbTimer = setTimeout(fetchThumbs, 200);
 }
+// Thumbnails the helper did not have yet are rendered by the preview tab at disk speed; look again.
+setInterval(() => {
+  if (document.visibilityState === 'hidden' || !helperOk) return;
+  for (const el of grid.querySelectorAll('.card .thumb .ext')) { const c = el.closest('.card'); if (c && c.dataset.h) thumbAsk.add(c.dataset.h); }
+  if (thumbAsk.size) fetchThumbs();
+}, 5000);
 
 async function fetchThumbs() {
-  const hs = [...thumbAsk].slice(0, 40);
+  const hs = [...thumbAsk].slice(0, 60);
   for (const h of hs) thumbAsk.delete(h);
   if (!hs.length) return;
   try {
@@ -239,35 +240,7 @@ async function fetchThumbs() {
   if (thumbAsk.size) fetchThumbs();
 }
 
-let rendering = false;
 let previewOpen = false;
-async function pumpRender() {
-  if (rendering) return;
-  rendering = true;
-  try {
-    while (renderQueue.length) {
-      while (previewOpen) await new Promise((r) => setTimeout(r, 500));
-      // Visible cards first: the queue is rebuilt from what is on screen now.
-      const a = renderQueue.shift();
-      if (!grid.querySelector('.card[data-h="' + a.h + '"]')) { queued.delete(a.h); continue; }
-      if (thumbs.has(a.h)) continue;
-      let m;
-      try {
-        m = await loadModel(a.p, null);
-        const st = objectStats(m.object, m.animations);
-        const url = await renderThumb(m.object, 192);
-        thumbs.set(a.h, url);
-        for (const x of index.assets) if (x.h === a.h) Object.assign(x, fill(x, st), { th: 1 });
-        updateCard(a);
-        request('putThumb', { h: a.h, url, stats: st }).catch(() => {});
-      } catch (e) {
-        console.warn('thumbnail failed', a.n, e);
-      } finally {
-        if (m) { disposeObject(m.object); m.revoke(); }
-      }
-    }
-  } finally { rendering = false; }
-}
 // Stats measured from the loaded model fill what the quick scan could not read (FBX, Draco sizes).
 function fill(a, st) {
   const out = {};
@@ -280,18 +253,29 @@ function fill(a, st) {
 async function goTalk(a, btn) {
   if (btn) btn.disabled = true;
   try {
-    const r = await request('talk', { p: a.p }, { timeout: 5000 });
-    if (r && r.ok) { toast(r.already ? '这个素材已经在输入框里了' : '已放进左边会话的输入框，补充几句再发送'); return; }
+    const r = await request('talk', { id: a.id }, { timeout: 5000, work: 30000 });
+    if (r && r.ok) { toast('已把「' + a.n + '」作为标签放进左边的输入框，补充几句再发送'); return; }
     const copied = await copyText(a.dp);
-    if (r && r.code === 'busy') toast(copied ? '输入框里有你正在写的内容，没动它；路径已复制，⌘V / Ctrl+V 粘到想放的位置' : '输入框里有你正在写的内容，没动它');
-    else toast(copied ? '没找到打开的会话输入框；路径已复制，到输入框里粘贴' : '没找到打开的会话输入框');
+    toast(copied ? '没找到左边打开的会话输入框；路径已复制，到输入框里粘贴' : '没找到左边打开的会话输入框');
     if (!copied) showPathBox(a.dp);
   } catch (e) {
     const copied = await copyText(a.dp);
-    toast(copied ? '本机助手没应答；路径已复制，到输入框里粘贴' : '本机助手没应答');
+    toast((e.message || '本机助手没应答') + (copied ? '；路径已复制，到输入框里粘贴' : ''));
     if (!copied) showPathBox(a.dp);
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+// 预览: the full-speed viewer in Mira's browser tab (the helper serves it from the disk); the slow
+// in-panel viewer stays as the fallback when that cannot open.
+async function preview(a) {
+  try {
+    await request('open', { id: a.id }, { timeout: 5000, work: 15000 });
+    toast('在旁边的浏览器标签里打开了「' + a.n + '」');
+  } catch (e) {
+    console.warn('open in browser tab failed', e);
+    openPreview(a);
   }
 }
 

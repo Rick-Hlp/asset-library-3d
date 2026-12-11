@@ -1,52 +1,91 @@
-// 「去沟通」: put an asset's full path into the composer of the conversation open in the Mira window
-// (a channel / DM / thread field, or a session's composer), without sending. Mira has no "insert a
-// reference" call for plugins yet, so this uses the window's own semantic drive (read the field,
-// set its text).
+// 「去沟通」: put references into the composer of the conversation open in the Mira window, without
+// sending. A model goes in as a file tag: the file is registered as a document of the space's Library
+// (group 「3D 素材库」, the file itself stays where it is when it sits in a workspace) and its
+// mirasim://doc link is pasted, which the channel composer turns into a tag. A session composer gets
+// the file path pasted as a file (its own attachment tag). Pasting inserts at the person's caret, so
+// nothing already typed is replaced.
 //
 // Which field: a window keeps composers of views that are not in front (a DM's field stays mounted,
 // made inert, behind an open thread). Only fields outside inert / hidden subtrees count.
-//
-// It never clobbers what the person typed: it writes when the field is empty, holds only @mentions
-// (a thread's prefilled "@assistant"), or still holds only paths this helper put there. Otherwise it
-// answers `busy` and the page copies the path to the clipboard instead.
+import fs from 'node:fs';
+import path from 'node:path';
 
 const LIVE = ':not([inert] *):not([hidden] *):not([aria-hidden="true"] *)';
-const FIELDS = ['[data-chat-field]' + LIVE, '[data-composer="input"]' + LIVE];
+const CHAT = '[data-chat-field]' + LIVE;
+const SESSION = '[data-composer="input"]' + LIVE;
 const WINDOWS = [undefined, 'channels'];
-const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-const MENTIONS = /^(?:@[^\s@]+\s*)+/;
+const GROUP = '3D 素材库';
 
-export function createTalker(host, log) {
-  const written = new Set(); // text this helper left in a field
+export function createTalker(host, log, dataDir) {
+  const mapFile = path.join(dataDir, 'docs.json');
+  let docs = {};
+  try { docs = JSON.parse(fs.readFileSync(mapFile, 'utf8')); } catch (_) { /* none yet */ }
+  const checked = new Set();
   let chain = Promise.resolve();
 
-  async function insertOnce(text) {
+  async function call(frame, type) {
+    const reqId = 'alh-d-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    return host.request({ ...frame, reqId }, (m) => (m.type === type && m.reqId === reqId ? m : undefined), 20000);
+  }
+
+  // The Library document for a file (made once, reused; made again if someone deleted it).
+  async function docFor(file, group) {
+    const key = path.resolve(file);
+    const known = docs[key];
+    if (known && !checked.has(known.id)) {
+      const r = await call({ type: 'spaceDocGet', id: known.id }, 'spaceDoc').catch(() => null);
+      if (r && r.doc && !r.doc.trashed) checked.add(known.id); else delete docs[key];
+    }
+    if (docs[key]) return docs[key].id;
+    const r = await call({ type: 'spaceDocCreate', kind: 'file', path: key, folder: group || GROUP }, 'spaceDocDone');
+    if (!r.ok || !r.id) throw Object.assign(new Error('资料库没收下这个文件：' + (r.error || '未知原因')), { code: 'doc_failed' });
+    docs[key] = { id: r.id, at: Date.now() };
+    checked.add(r.id);
+    fs.writeFileSync(mapFile, JSON.stringify(docs));
+    log('登记进资料库：' + path.basename(key) + ' → ' + r.id);
+    return r.id;
+  }
+
+  async function field() {
     for (const target of WINDOWS) {
-      for (const sel of FIELDS) {
-        const cur = await host.interact({ action: 'read', selector: sel }, target);
-        if (!cur.ok) continue;
-        const where = cur.window || target || 'main';
-        const empty = await host.interact({ action: 'read', selector: sel + '[data-empty]' }, target);
-        const now = empty.ok ? '' : norm(cur.text);
-        const lead = (now.match(MENTIONS) || [''])[0].trim();
-        const rest = norm(now.slice(lead.length));
-        if (rest && !written.has(rest)) return { ok: false, code: 'busy', window: where };
-        if (rest.split(' ').includes(text)) return { ok: true, already: true, window: where };
-        const body = (rest ? rest + ' ' : '') + text;
-        const next = (lead ? lead + ' ' : '') + body + ' ';
-        const w = await host.interact({ action: 'setValue', selector: sel, value: next }, target);
-        if (!w.ok) continue;
-        written.add(norm(body));
-        log('去沟通：已写入 ' + where + ' 窗口当前的输入框');
-        return { ok: true, window: where, appended: !!rest };
+      for (const [sel, kind] of [[CHAT, 'chat'], [SESSION, 'session']]) {
+        const r = await host.interact({ action: 'read', selector: sel }, target);
+        if (!r.ok) continue;
+        // Mounted is not enough (a page switched away keeps it): the drive's text lookup only takes
+        // elements that are on screen, so finding the field's own text there means it is visible.
+        const label = String(r.text || '').replace(/\s+/g, ' ').trim();
+        const seen = label ? await host.interact({ action: 'read', text: label }, target) : { ok: false };
+        if (seen.ok) return { sel, kind, target, window: r.window || target || 'main' };
       }
     }
-    return { ok: false, code: 'no_composer' };
+    return null;
+  }
+
+  async function paste(f, args) {
+    const r = await host.interact({ action: 'paste', selector: f.sel, ...args }, f.target);
+    if (!r.ok) throw Object.assign(new Error(r.error || '粘贴失败'), { code: 'paste_failed' });
+    return r;
+  }
+
+  // files: absolute paths to reference; text: words to add after them
+  async function insertOnce({ files, text }) {
+    const f = await field();
+    if (!f) return { ok: false, code: 'no_composer' };
+    if (f.kind === 'chat') {
+      const links = [];
+      for (const [i, file] of files.entries()) links.push('mirasim://doc/' + (await docFor(file, i ? GROUP + '/截图' : GROUP)));
+      await paste(f, { value: ' ' + links.join(' ') + ' ' + (text ? text + ' ' : '') });
+    } else {
+      await paste(f, { uris: files });
+      if (text) await paste(f, { value: ' ' + text + ' ' });
+    }
+    log('去沟通：已放进 ' + f.window + ' 窗口' + (f.kind === 'chat' ? '会话频道' : '会话') + '的输入框（' + files.map((x) => path.basename(x)).join('、') + '）');
+    return { ok: true, window: f.window, kind: f.kind };
   }
 
   return {
-    insert(text) {
-      const run = chain.then(() => insertOnce(text));
+    insert(req) {
+      const run = chain.then(() => insertOnce(req));
       chain = run.catch(() => {});
       return run;
     },

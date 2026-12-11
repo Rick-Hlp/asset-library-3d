@@ -24,8 +24,9 @@ import { fileURLToPath } from 'node:url';
 import { Host } from './host.mjs';
 import { scan, slash, nativePath } from './scan.mjs';
 import { createTalker } from './talk.mjs';
+import { startWeb } from './web.mjs';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const APP_ID = 'assetshelf';
 const SLOT_CHARS = 248000;      // one storage value holds at most 256 KB
 const WINDOW = 12;              // chunks in flight per answer (~2.2 MB of a model, 3 MB stored)
@@ -60,7 +61,13 @@ function writeJson(f, v) { const t = f + '.tmp'; fs.writeFileSync(t, JSON.string
 const CONFIG = readJson(path.join(DATA, 'config.json'), {});
 const cacheFile = path.join(DATA, 'index-cache.json');
 const cache = new Map(Object.entries(readJson(cacheFile, {})));
-let lastIndex = { assets: [], libs: [] };
+const indexFile = path.join(DATA, 'index.json');
+let lastIndex = readJson(indexFile, { assets: [], libs: [] });
+const looksFile = path.join(DATA, 'looks.json');
+const looks = readJson(looksFile, {}); // content hash -> the look saved with 「保存灯光并去沟通」
+const SHOTS = path.join(DATA, 'shots');
+fs.mkdirSync(SHOTS, { recursive: true });
+const failedThumbs = new Set();
 // The folders of the last scan, so a restarted helper serves files before the page scans again.
 const rootsFile = path.join(DATA, 'roots.json');
 let roots = readJson(rootsFile, []);
@@ -135,6 +142,7 @@ const ops = {
       if (rs) for (const [k, v] of Object.entries(rs)) if (a[k] == null) a[k] = v;
     }
     lastIndex = res;
+    writeJson(indexFile, res);
     log('扫描完成：' + res.assets.length + ' 个模型，变化 ' + res.changed + '，用时 ' + res.ms + ' ms');
     return res;
   },
@@ -185,18 +193,62 @@ const ops = {
     return { ok: true };
   },
 
+  // { id, look?: text, shot?: dataURL } -> the model tag (and a screenshot tag and the look's numbers)
   async talk(args) {
-    const a = lastIndex.assets.find((x) => x.p === args.p);
-    const p = a ? a.dp : nativePath(path.resolve(String(args.p || '')));
-    if (!a && !within(p)) throw Object.assign(new Error('不在设置的素材文件夹里'), { code: 'denied' });
-    return talker.insert(p);
+    const a = assetById(args.id) || lastIndex.assets.find((x) => x.p === args.p);
+    if (!a) throw Object.assign(new Error('素材库里没有这个模型'), { code: 'missing' });
+    const files = [a.p];
+    if (args.shot && /^data:image\/png;base64,/.test(args.shot)) {
+      const f = path.join(SHOTS, a.n.replace(/\.[^.]+$/, '') + '-灯光-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.png');
+      fs.writeFileSync(f, Buffer.from(args.shot.split(',')[1], 'base64'));
+      files.push(f);
+    }
+    return talker.insert({ files, text: args.look ? String(args.look).slice(0, 600) : '' });
+  },
+
+  // Opens the full-speed preview in Mira's own browser tab, beside the conversation.
+  async open(args) {
+    const a = assetById(args.id);
+    if (!a) throw Object.assign(new Error('素材库里没有这个模型'), { code: 'missing' });
+    if (!web) throw Object.assign(new Error('本机预览服务没起来'), { code: 'no_web' });
+    const r = await host.interact({ action: 'ui', command: 'preview.open', value: web.url(a.id) });
+    if (!r.ok) throw Object.assign(new Error(r.error || '内置浏览器打不开'), { code: 'no_browser' });
+    return { ok: true };
   },
 };
 
 // ---------- the storage bus ----------
 
 const host = new Host(log);
-const talker = createTalker(host, log);
+const talker = createTalker(host, log, DATA);
+const assetById = (id) => lastIndex.assets.find((x) => x.id === id);
+let web = null;
+
+const webHandlers = {
+  asset(id) {
+    const a = assetById(id);
+    if (!a) return null;
+    const lib = (lastIndex.libs || [])[a.L];
+    return { ...a, lib: lib ? lib.name : '', look: a.h ? looks[a.h] || null : null, th: hasThumb(a.h) ? 1 : 0 };
+  },
+  readable: (p) => readable(p),
+  list: (d) => ops.list({ d }),
+  missing() {
+    return lastIndex.assets.filter((a) => a.st === 'ok' && a.h && !hasThumb(a.h) && !failedThumbs.has(a.h) && a.s <= 60 * 1048576)
+      .sort((x, y) => x.s - y.s).map((a) => ({ p: a.p, h: a.h }));
+  },
+  async look({ h, look }) {
+    if (!/^[0-9a-f]{8,}$/i.test(String(h)) || !look || typeof look !== 'object') throw Object.assign(new Error('灯光数据不对'), { code: 'invalid' });
+    looks[h] = { ...look, savedAt: Date.now() };
+    writeJson(looksFile, looks);
+    return { ok: true };
+  },
+  async thumb(b) {
+    if (b.fail) { failedThumbs.add(String(b.h)); return { ok: true }; }
+    return ops.putThumb(b);
+  },
+  talk: (b) => ops.talk(b),
+};
 const streams = new Map(); // `${pid}\n${id}` -> stream
 const seenReq = new Set();
 
@@ -356,6 +408,7 @@ async function tick(pid) {
 
 async function main() {
   log('3D 素材库本机助手 ' + VERSION + ' 启动，数据目录 ' + DATA);
+  try { web = await startWeb({ dataDir: DATA, webDir: path.join(path.dirname(fileURLToPath(import.meta.url)), 'web'), handlers: webHandlers, log }); } catch (e) { log('本机预览服务起不来：' + e.message); }
   let pids = [];
   let pidsAt = 0;
   let sweepAt = 0;

@@ -354,13 +354,40 @@ export const MODES = [
   { id: 'normal', label: '法线' },
 ];
 
-export function createViewer(container) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+export const BACKGROUNDS = [
+  { id: 'none', label: '透明', color: null },
+  { id: 'dark', label: '深灰', color: 0x2b2d31 },
+  { id: 'mid', label: '中灰', color: 0x7a7d82 },
+  { id: 'light', label: '浅灰', color: 0xe4e5e7 },
+  { id: 'white', label: '白', color: 0xffffff },
+  { id: 'black', label: '黑', color: 0x000000 },
+];
+
+export const VIEWS = [
+  { id: 'iso', label: '斜 45°', dir: [1, 0.7, 1] },
+  { id: 'front', label: '正面', dir: [0, 0, 1] },
+  { id: 'back', label: '背面', dir: [0, 0, -1] },
+  { id: 'left', label: '左侧', dir: [-1, 0, 0] },
+  { id: 'right', label: '右侧', dir: [1, 0, 0] },
+  { id: 'top', label: '顶视', dir: [0, 1, 0.0001] },
+];
+
+export const DEFAULT_LOOK = { intensity: 1.6, azimuth: 35, elevation: 50, env: 1, exposure: 1, mode: 'tex', bg: 'none', shadow: true, grid: true, fov: 45, wireOver: false, bbox: false };
+
+// opts.preserve: keep the drawing buffer (screenshots of the view).
+export function createViewer(container, opts = {}) {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: !!opts.preserve });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   container.appendChild(renderer.domElement);
   const stage = makeStage(renderer);
+  stage.sun.castShadow = true;
+  stage.sun.shadow.mapSize.set(2048, 2048);
+  stage.sun.shadow.bias = -0.0004;
+  stage.sun.shadow.normalBias = 0.02;
   const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -368,10 +395,24 @@ export function createViewer(container) {
   const clay = new THREE.MeshStandardMaterial({ color: 0xcfcfcf, roughness: 0.75, metalness: 0 });
   const wireMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, wireframe: true });
   const normalMat = new THREE.MeshNormalMaterial();
-  let grid = null, object = null, mixer = null, home = null, fitInfo = null, raf = 0, alive = true;
+  const overMat = new THREE.MeshBasicMaterial({ color: 0x111111, wireframe: true, transparent: true, opacity: 0.25, depthTest: true });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.28 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  stage.scene.add(ground);
+  // The lamp drawn in the scene while its direction is changed: a small sun and its ray to the model.
+  const lamp = new THREE.Group();
+  const lampBall = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffd34d }));
+  const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  const ray = new THREE.Line(rayGeo, new THREE.LineDashedMaterial({ color: 0xffb020, dashSize: 0.05, gapSize: 0.04 }));
+  lamp.add(lampBall, ray);
+  lamp.visible = false;
+  stage.scene.add(lamp);
+  let grid = null, object = null, mixer = null, home = null, fitInfo = null, raf = 0, alive = true, box = null, over = [];
   const originals = new Map();
-  const light = { intensity: 1.6, azimuth: 35, elevation: 50, env: 1 };
+  const look = { ...DEFAULT_LOOK };
   const clock = new THREE.Clock();
+  let speed = 1;
 
   function resize() {
     const w = container.clientWidth || 1, h = container.clientHeight || 1;
@@ -384,24 +425,46 @@ export function createViewer(container) {
   resize();
   function frame() {
     if (!alive) return;
-    if (mixer) mixer.update(clock.getDelta());
+    if (mixer) mixer.update(clock.getDelta() * speed); else clock.getDelta();
     controls.update();
     renderer.render(stage.scene, camera);
     raf = requestAnimationFrame(frame);
   }
   frame();
 
-  function applyLight() {
-    stage.sun.intensity = light.intensity;
-    stage.hemi.intensity = light.intensity * 0.35;
-    stage.scene.environmentIntensity = light.env;
-    if (fitInfo) placeSun(stage.sun, fitInfo.center, fitInfo.radius, light.azimuth, light.elevation);
+  function applyLook() {
+    stage.sun.intensity = look.intensity;
+    stage.hemi.intensity = look.intensity * 0.35;
+    stage.scene.environmentIntensity = look.env;
+    renderer.toneMappingExposure = look.exposure;
+    const bg = BACKGROUNDS.find((b) => b.id === look.bg) || BACKGROUNDS[0];
+    stage.scene.background = bg.color == null ? null : new THREE.Color(bg.color);
+    stage.sun.castShadow = !!look.shadow;
+    ground.visible = !!look.shadow && !!fitInfo;
+    if (grid) grid.visible = !!look.grid;
+    if (box) box.visible = !!look.bbox;
+    for (const o of over) o.visible = !!look.wireOver;
+    if (camera.fov !== look.fov) { camera.fov = look.fov; camera.updateProjectionMatrix(); }
+    if (fitInfo) {
+      placeSun(stage.sun, fitInfo.center, fitInfo.radius, look.azimuth, look.elevation);
+      const r = fitInfo.radius;
+      const cam = stage.sun.shadow.camera;
+      cam.left = cam.bottom = -r * 1.6; cam.right = cam.top = r * 1.6;
+      cam.near = r * 0.5; cam.far = r * 8;
+      cam.updateProjectionMatrix();
+      lamp.position.copy(stage.sun.position).sub(fitInfo.center).multiplyScalar(0.45).add(fitInfo.center);
+      lampBall.scale.setScalar(r * 0.06);
+      rayGeo.setFromPoints([new THREE.Vector3(), fitInfo.center.clone().sub(lamp.position)]);
+      ray.computeLineDistances();
+      ray.material.dashSize = r * 0.06; ray.material.gapSize = r * 0.04;
+    }
   }
 
   function setMode(mode) {
+    look.mode = mode;
     if (!object) return;
     object.traverse((o) => {
-      if (!o.isMesh) return;
+      if (!o.isMesh || o.userData.overlay) return;
       if (!originals.has(o)) originals.set(o, o.material);
       o.material = mode === 'tex' ? originals.get(o) : mode === 'clay' ? clay : mode === 'wire' ? wireMat : normalMat;
     });
@@ -409,13 +472,31 @@ export function createViewer(container) {
 
   function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))); const m = x / p; return (m < 2 ? 1 : m < 5 ? 2 : 5) * p; }
 
+  function clearObject() {
+    if (object) { stage.scene.remove(object); disposeObject(object); object = null; originals.clear(); }
+    if (box) { stage.scene.remove(box); box.geometry.dispose(); box = null; }
+    over = [];
+    mixer = null;
+  }
+
   return {
-    camera, controls, light,
+    camera, controls, look, renderer,
     show(obj, animations) {
-      if (object) { stage.scene.remove(object); disposeObject(object); originals.clear(); }
+      clearObject();
       object = obj;
+      obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      // Wireframe overlay: a copy of each mesh drawn as lines over the textured one.
+      const meshes = [];
+      obj.traverse((o) => { if (o.isMesh && !o.isSkinnedMesh) meshes.push(o); });
+      for (const m of meshes) {
+        const w = new THREE.Mesh(m.geometry, overMat);
+        w.userData.overlay = true;
+        w.visible = false;
+        w.raycast = () => {};
+        m.add(w);
+        over.push(w);
+      }
       stage.scene.add(obj);
-      mixer = null;
       if (animations && animations.length) { mixer = new THREE.AnimationMixer(obj); mixer.clipAction(animations[0]).play(); }
       fitInfo = fit(camera, obj);
       controls.target.copy(fitInfo.center);
@@ -431,20 +512,55 @@ export function createViewer(container) {
       grid.material.opacity = 0.16;
       grid.position.set(fitInfo.center.x, fitInfo.box.min.y, fitInfo.center.z);
       stage.scene.add(grid);
-      applyLight();
+      ground.scale.setScalar(extent * 3);
+      ground.position.set(fitInfo.center.x, fitInfo.box.min.y + extent * 1e-4, fitInfo.center.z);
+      box = new THREE.Box3Helper(fitInfo.box, 0xff8a00);
+      stage.scene.add(box);
+      setMode(look.mode);
+      applyLook();
       return cell;
     },
+    size() { return fitInfo ? fitInfo.size.clone() : null; },
     animations(animations, index) {
       if (!object || !animations || !animations.length) return;
       mixer = new THREE.AnimationMixer(object);
       if (index >= 0) mixer.clipAction(animations[index]).play();
     },
+    setSpeed(v) { speed = v; },
     setMode,
-    setLight(patch) { Object.assign(light, patch); applyLight(); },
-    setGrid(on) { if (grid) grid.visible = on; },
+    // patch: any keys of DEFAULT_LOOK
+    set(patch) {
+      Object.assign(look, patch);
+      if ('mode' in patch) setMode(look.mode);
+      applyLook();
+    },
+    setLight(patch) { this.set(patch); },
+    showLamp(on) { lamp.visible = !!on && !!fitInfo; },
+    setGrid(on) { this.set({ grid: on }); },
     setAutoRotate(on) { controls.autoRotate = on; },
+    view(id) {
+      const v = VIEWS.find((x) => x.id === id);
+      if (!v || !object) return;
+      const f = fit(camera, object, new THREE.Vector3(...v.dir));
+      controls.target.copy(f.center);
+      controls.update();
+    },
+    // The camera as numbers (saved with a look) and back.
+    cameraState() { return { pos: camera.position.toArray().map((v) => +v.toFixed(4)), target: controls.target.toArray().map((v) => +v.toFixed(4)), fov: camera.fov }; },
+    setCamera(c) {
+      if (!c || !c.pos || !c.target) return;
+      camera.position.fromArray(c.pos);
+      controls.target.fromArray(c.target);
+      if (c.fov) { look.fov = c.fov; camera.fov = c.fov; camera.updateProjectionMatrix(); }
+      controls.update();
+    },
+    cameraAzimuth() {
+      const d = camera.position.clone().sub(controls.target);
+      return THREE.MathUtils.radToDeg(Math.atan2(d.x, d.z));
+    },
+    shot(type = 'image/png') { renderer.render(stage.scene, camera); return renderer.domElement.toDataURL(type, 0.9); },
     reset() { if (home) { camera.position.copy(home.pos); controls.target.copy(home.target); controls.update(); } },
-    clear() { if (object) { stage.scene.remove(object); disposeObject(object); object = null; originals.clear(); } mixer = null; },
-    dispose() { alive = false; cancelAnimationFrame(raf); ro.disconnect(); this.clear(); renderer.dispose(); renderer.domElement.remove(); },
+    clear: clearObject,
+    dispose() { alive = false; cancelAnimationFrame(raf); ro.disconnect(); clearObject(); renderer.dispose(); renderer.domElement.remove(); },
   };
 }
