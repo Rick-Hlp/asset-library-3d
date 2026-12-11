@@ -14,7 +14,10 @@ export async function startWeb({ dataDir, webDir, handlers, log }) {
   const cfgFile = path.join(dataDir, 'web.json');
   let cfg = {};
   try { cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch (_) { /* first run */ }
-  if (!cfg.token) { cfg.token = crypto.randomBytes(18).toString('base64url'); fs.writeFileSync(cfgFile, JSON.stringify(cfg)); }
+  if (!cfg.token) cfg.token = crypto.randomBytes(18).toString('base64url');
+  // The token is the only key to the service: keep its file readable by this user alone.
+  fs.writeFileSync(cfgFile, JSON.stringify(cfg), { mode: 0o600 });
+  try { fs.chmodSync(cfgFile, 0o600); } catch (_) { /* Windows */ }
   const prefix = '/v/' + cfg.token + '/';
 
   const send = (res, code, body, type = 'text/plain; charset=utf-8') => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(body); };
@@ -66,7 +69,7 @@ export async function startWeb({ dataDir, webDir, handlers, log }) {
     if (ok) { port = p; break; }
   }
   if (!port) { await new Promise((r) => server.listen(0, '127.0.0.1', r)); port = server.address().port; }
-  if (cfg.port !== port) { cfg.port = port; fs.writeFileSync(cfgFile, JSON.stringify(cfg)); }
+  if (cfg.port !== port) { cfg.port = port; fs.writeFileSync(cfgFile, JSON.stringify(cfg), { mode: 0o600 }); }
   log('本机预览服务：http://localhost:' + port + '/v/…/');
   return { port, url: (id) => 'http://localhost:' + port + prefix + 'viewer.html?id=' + encodeURIComponent(id), library: () => 'http://localhost:' + port + prefix + 'library.html' };
 }

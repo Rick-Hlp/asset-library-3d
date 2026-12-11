@@ -44,6 +44,7 @@ export function dataDir() {
 const DATA = dataDir();
 const THUMBS = path.join(DATA, 'thumbs');
 fs.mkdirSync(THUMBS, { recursive: true });
+try { fs.chmodSync(DATA, 0o700); } catch (_) { /* Windows: per-user folder already */ }
 const LOG = path.join(DATA, 'helper.log');
 function log(...a) {
   const line = new Date().toISOString() + ' ' + a.join(' ');
@@ -55,7 +56,7 @@ function log(...a) {
 }
 
 function readJson(f, dflt) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { return dflt; } }
-function writeJson(f, v) { const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(v)); fs.renameSync(t, f); }
+function writeJson(f, v) { const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(v), { mode: 0o600 }); fs.renameSync(t, f); }
 
 // config.json (optional, made by install.mjs): { defaults: { folders: [{ path, name }] }, seeds: [{ meta, thumbs }] }
 const CONFIG = readJson(path.join(DATA, 'config.json'), {});
@@ -87,6 +88,7 @@ const lookCount = readJson(lookCountFile, {});
 // The folders of the last scan, so a restarted helper serves files before the page scans again.
 const rootsFile = path.join(DATA, 'roots.json');
 let roots = readJson(rootsFile, []);
+let thumbMaxMB = 10; // the settings' limit for automatic thumbnails
 
 // ---------- thumbnails (by content hash, so identical copies share one) ----------
 
@@ -120,10 +122,15 @@ function seedThumbs(assets) {
 
 // ---------- requests ----------
 
+let realRoots = [];
+function refreshRealRoots() {
+  realRoots = roots.map((r) => { try { return fs.realpathSync(r); } catch (_) { return r; } });
+}
+refreshRealRoots();
 function within(p) {
   const abs = path.resolve(p);
-  const rel = (r) => { const x = path.relative(r, abs); return x && !x.startsWith('..') && !path.isAbsolute(x); };
-  return roots.some((r) => rel(r));
+  const inside = (r) => { const x = path.relative(r, abs); return x && !x.startsWith('..') && !path.isAbsolute(x); };
+  return roots.some(inside) || realRoots.some(inside);
 }
 
 async function readable(p) {
@@ -156,6 +163,8 @@ const ops = {
     const folders = (cfg.folders || []).filter((f) => f && String(f.path || '').trim());
     roots = folders.filter((f) => f.on !== false).map((f) => path.resolve(String(f.path).trim()));
     writeJson(rootsFile, roots);
+    refreshRealRoots();
+    thumbMaxMB = Math.max(1, Math.min(400, Number(cfg.thumbMaxMB) || 10));
     const res = await scan(folders, cache, { T, exclude: cfg.exclude || [], skipWords: cfg.skipWords || [], skipDirs: cfg.skipDirs || [], nameRules: cfg.nameRules === true }, progress);
     writeJson(cacheFile, Object.fromEntries(cache));
     seedThumbs(res.assets);
@@ -264,7 +273,7 @@ const webHandlers = {
   readable: (p) => readable(p),
   list: (d) => ops.list({ d }),
   missing() {
-    return lastIndex.assets.filter((a) => a.st === 'ok' && a.h && !hasThumb(a.h) && !failedThumbs.has(a.h) && a.s <= 60 * 1048576)
+    return lastIndex.assets.filter((a) => a.st === 'ok' && a.h && !hasThumb(a.h) && !failedThumbs.has(a.h) && a.s <= thumbMaxMB * 1048576)
       .sort((x, y) => x.s - y.s).map((a) => ({ p: a.p, h: a.h }));
   },
   // Saved per file and for its variant group, so the high and the low poly of one model share it

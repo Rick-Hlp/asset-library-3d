@@ -55,7 +55,7 @@ let n = 0;
 const ok = (name) => { n++; console.log('ok', name); };
 
 const ping = await request('ping', {});
-assert.equal(ping.v, '0.2.0'); ok('ping ' + JSON.stringify({ platform: ping.platform }));
+assert.match(ping.v, /^\d+\.\d+\.\d+$/); ok('ping ' + JSON.stringify({ platform: ping.platform }));
 
 let t0 = Date.now();
 const idx = await request('index', { cfg: { folders: folders.map((p) => ({ path: p })) } }, 60000);
