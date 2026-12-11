@@ -2,6 +2,7 @@
 // local helper (helper/web.mjs), so model bytes come straight off the disk instead of through the
 // plugin sandbox's rate-limited storage.
 import { CSS, fmtBytes, fmtNum, fmtDims, fmtLen, esc, L } from './shared.js';
+import { qaFacts, assetHints, qaRequest } from './qa.js';
 import { setSource, loadModel, objectStats, renderThumb, disposeObject, createViewer, MODES, BACKGROUNDS, VIEWS, DEFAULT_LOOK } from './three-kit.js';
 
 const BASE = location.pathname.replace(/\/[^/]*$/, '/'); // /v/<token>/
@@ -64,6 +65,11 @@ body { display: flex; flex-direction: column; }
 .info[hidden] { display: none; }
 .info td:first-child { color: var(--muted-foreground); padding-right: 10px; white-space: nowrap; vertical-align: top; }
 .info td:last-child { word-break: break-all; }
+.info h4 { margin: 8px 0 4px; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.info h4 span { flex: 1; }
+.info ul.qa { margin: 0; padding-left: 16px; }
+.info ul.qa li.warn { color: var(--destructive); }
+.info ul.qa li.ok { color: var(--muted-foreground); list-style: none; margin-left: -16px; }
 .load { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--muted-foreground); text-align: center; width: min(320px, 80%); }
 .load[hidden] { display: none; }
 .err { color: var(--destructive); }
@@ -232,16 +238,24 @@ function maps(object) {
   object.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material || [])) { if (m.normalMap) normal++; if (m.map) color++; } });
   return { normal, color };
 }
-function infoTable(a, st, cell, mp) {
+function infoTable(a, st, cell, mp, q) {
   const rows = [
     [L('路径', 'Path'), a.dp], [L('格式', 'Format'), a.e.toUpperCase() + ' · ' + fmtBytes(a.s)],
     [L('三角面', 'Triangles'), fmtNum(st.tr)], [L('顶点', 'Vertices'), fmtNum(st.ve)], [L('网格 / 材质', 'Meshes / materials'), st.me + ' / ' + st.ma],
     [L('贴图', 'Textures'), st.tx + (st.mt ? L('（最大 ', ' (largest ') + st.mt + L('px）', 'px)') : '')],
     [L('用上的贴图', 'Maps in use'), (mp.color ? L('颜色 ', 'colour ') + mp.color + L(' 处', '') : L('无颜色贴图', 'no colour map')) + ' · ' + (mp.normal ? L('法线 ', 'normal ') + mp.normal + L(' 处', '') : L('无法线贴图', 'no normal map'))],
-    [L('动画', 'Animations'), st.an], [L('尺寸 X×Y×Z', 'Size X×Y×Z'), fmtDims(st.d)], [L('网格 1 格', 'Grid cell'), fmtLen(cell)],
+    [L('动画', 'Animations'), st.an + (q.skinned ? L('（蒙皮网格 ', ' (skinned meshes ') + q.skinned + L('）', ')') : '')],
+    [L('尺寸 X×Y×Z', 'Size X×Y×Z'), fmtDims(st.d)], [L('底部高度', 'Bottom at'), st.y0 == null ? '—' : 'y = ' + fmtLen(st.y0)], [L('网格 1 格', 'Grid cell'), fmtLen(cell)],
   ];
+  if (q.extensions.length) rows.push([L('glTF 扩展', 'glTF extensions'), q.extensions.join(', ')]);
   return '<table>' + rows.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join('') + '</table>';
 }
+const FMT = { num: fmtNum, len: fmtLen };
+function qaBox(hints) {
+  return `<h4><span>${L('质检提示', 'QA hints')}</span><button type="button" class="btn" id="qatalk" title="${L('把模型标签和一段质检要求（含这些统计和提示）放进左边当前会话的输入框，不发送', 'Put the model tag and a QA request (with these stats and hints) into the composer on the left, without sending')}">${L('质检去沟通', 'QA & talk')}</button></h4><ul class="qa">` +
+    (hints.length ? hints.map((h) => `<li class="warn">${esc(h)}</li>`).join('') : `<li class="ok">${L('统计上没看到明显问题。完整检查点「质检去沟通」交给智能体。', 'Nothing obvious in the numbers. For a full check, press QA & talk to hand it to an agent.')}</li>`) + '</ul>';
+}
+let qa = null; // { text } for the shown model
 
 // ---------- talking ----------
 
@@ -254,12 +268,13 @@ function lookRows() {
 }
 function currentLook() { return { ...viewer.look, camera: viewer.cameraState() }; }
 
-async function talk(withLook) {
+async function talk(withLook, qaText) {
   if (!asset) return;
-  const b = withLook ? $('talklook') : $('talk');
+  const b = qaText ? $('qatalk') : withLook ? $('talklook') : $('talk');
   b.disabled = true;
   try {
     const body = { id: asset.id };
+    if (qaText) body.qa = qaText;
     if (withLook) {
       const look = currentLook();
       await postJson('api/look', { h: asset.h, g: asset.g, look });
@@ -269,12 +284,13 @@ async function talk(withLook) {
       body.shot = viewer.shot(viewer.look.bg === 'none' ? 'image/png' : 'image/jpeg');
     }
     const r = await postJson('api/talk', body);
-    if (r.ok) toast(withLook ? L('已保存灯光：输入框里放了一个「灯光方案」标签（含模型、数值、截图）', 'Lighting saved: one lighting-page tag (model, values, screenshot) is in the composer') : L('已把模型标签放进左边输入框，补充几句再发送', 'The model tag is in the composer on the left; add a few words and send'));
+    if (r.ok && qaText) toast(L('已把模型标签和质检要求放进左边输入框，看一眼再发送', 'The model tag and the QA request are in the composer on the left; check it, then send'));
+    else if (r.ok) toast(withLook ? L('已保存灯光：输入框里放了一个「灯光方案」标签（含模型、数值、截图）', 'Lighting saved: one lighting-page tag (model, values, screenshot) is in the composer') : L('已把模型标签放进左边输入框，补充几句再发送', 'The model tag is in the composer on the left; add a few words and send'));
     else if (r.code === 'no_composer') toast(L('没找到左边打开的会话输入框：先点开要沟通的会话或频道', 'No open conversation composer: open the conversation or channel first'));
     else toast(L('没放进去：', 'Not added: ') + (r.error || r.code));
   } catch (e) {
     toast(L('没放进去：', 'Not added: ') + (e.message || e));
-  } finally { b.disabled = false; }
+  } finally { if (b) b.disabled = false; }
 }
 $('talk').onclick = () => talk(false);
 $('talklook').onclick = () => talk(true);
@@ -298,10 +314,14 @@ async function loadInto(a, keepView) {
   if (token !== loadToken) { disposeObject(m.object); m.revoke(); return; }
   const ms = performance.now() - t0;
   const st = objectStats(m.object, m.animations);
+  const q = qaFacts(m.object, m.extensions);
+  const hints = assetHints(st, q, FMT);
+  qa = { text: qaRequest(a.n, st, q, hints, FMT), hints };
   const cell = viewer.show(m.object, m.animations);
   if (cam) viewer.setCamera(cam); else if (saved && saved.camera) viewer.setCamera(saved.camera);
   syncAll();
-  $('info').innerHTML = infoTable(a, st, cell, maps(m.object)) + `<div class="hint" style="margin-top:4px">${L('读取并显示用时 ', 'Read and drawn in ')}${(ms / 1000).toFixed(2)}${L(' 秒', ' s')}${saved && !keepView ? L(' · 已恢复上次保存的灯光和视角', ' · saved lighting and view restored') : ''}</div>`;
+  $('info').innerHTML = infoTable(a, st, cell, maps(m.object), q) + qaBox(hints) + `<div class="hint" style="margin-top:4px">${L('读取并显示用时 ', 'Read and drawn in ')}${(ms / 1000).toFixed(2)}${L(' 秒', ' s')}${saved && !keepView ? L(' · 已恢复上次保存的灯光和视角', ' · saved lighting and view restored') : ''}</div>`;
+  $('qatalk').onclick = () => talk(false, qa && qa.text);
   anims = m.animations || [];
   $('animbox').hidden = !anims.length;
   if (anims.length) {
@@ -309,7 +329,7 @@ async function loadInto(a, keepView) {
     $('clip').value = '0';
   }
   load.hidden = true;
-  window.__ready = { ms, tris: st.tr };
+  window.__ready = { ms, tris: st.tr, hints: hints.length, skinned: q.skinned, extensions: q.extensions };
   if (!a.th) renderThumb(m.object, 192).then((url) => postJson('api/thumb', { h: a.h, url, stats: st })).catch(() => {});
 }
 

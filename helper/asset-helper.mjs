@@ -27,7 +27,7 @@ import { createTalker } from './talk.mjs';
 import { startWeb } from './web.mjs';
 import { staleKeys } from './sweep.mjs';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.3.1';
 const APP_ID = 'assetshelf';
 const SLOT_CHARS = 248000;      // one storage value holds at most 256 KB
 const WINDOW = 12;              // chunks in flight per answer (~2.2 MB of a model, 3 MB stored)
@@ -230,6 +230,8 @@ const ops = {
   async talk(args) {
     const a = assetById(args.id) || lastIndex.assets.find((x) => x.p === args.p);
     if (!a) throw fail('missing', '素材库里没有这个模型', 'This model is not in the library');
+    // 「质检去沟通」: the model tag plus the preview's one-line QA request, left in the composer unsent.
+    if (typeof args.qa === 'string' && args.qa.trim()) return talker.insert({ files: [a.p], text: args.qa.replace(/\s+/g, ' ').trim().slice(0, 1200) });
     if (!args.rows) return talker.insert({ files: [a.p], text: '' });
     // A saved look: numbered per model, so tags read 「A3D-04f.glb · 灯光 #2」.
     const n = (lookCount[a.h] = (lookCount[a.h] || 0) + 1);

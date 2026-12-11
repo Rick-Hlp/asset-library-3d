@@ -21,9 +21,12 @@ Mira 右栏上的 3D 素材库。把你电脑上几个文件夹里的模型汇�
   - 旋转、缩放、平移；正面 / 背面 / 左 / 右 / 顶 / 斜 45° 一键视角，可调视野；
   - 显示模式：带贴图 / 白模 / 线框 / 法线，可叠加线框、显示包围盒；
   - 灯光：在俯视圆盘上拖动小太阳改方向和高度，场景里同步显示灯位；亮度、环境光、曝光、地面投影；
-  - 背景（透明 / 灰 / 白 / 黑）、截图存 PNG、动画播放和速度；
-  - 有颜色贴图、法线贴图会自动用上，信息栏写明用了几处。
+  - 背景（透明 / 灰 / 白 / 黑）、截图存 PNG；动画可按段挑着播，可调速度；
+  - 有颜色贴图、法线贴图会自动用上，信息栏写明用了几处；
+  - 信息栏列出三角面、顶点、网格 / 材质、贴图数量和最大尺寸、动画数和蒙皮网格、实际尺寸、底部高度、用到的 glTF 扩展；
+  - **质检提示**（照游戏资产的常见要求）：面数超过 15 万、贴图超过 2048px、网格超过 100 个、尺寸过大或过小（单位可能错了）、底部没落在地面、缺法线或 UV，会标红。
 - **去沟通**：把模型作为文件标签放进左边当前打开的会话或频道输入框，插在光标处，不覆盖已写的字，不自动发送。模型会登记进资料库的「3D 素材库」分组（只登记，不复制、不移动文件）。
+- **质检去沟通**：在信息栏的质检提示旁边。和「去沟通」一样把模型标签放进输入框，后面多带一段只读质检的要求，附上预览页的统计和提示，不自动发送，你看一眼再发。
 - **保存灯光并去沟通**：保存当前灯光、视角和显示设置，下次打开同一模型（及其同组版本）自动恢复；同时在资料库「3D 素材库/灯光方案」里新建一页（模型、数值表、当前画面截图、原始数值），输入框里只放这一页的标签，名字如「A3D-04f.glb · 灯光 #2」。
 - **全程只读**：从不修改、移动或删除你的模型文件。
 
@@ -108,9 +111,12 @@ A 3D asset library on Mira's right bar. It gathers the models from several folde
   - orbit, zoom and pan; front / back / left / right / top / 45° views; adjustable field of view;
   - textured / clay / wireframe / normals, wireframe overlay, bounding box;
   - lighting: drag a small sun on a top-down dial to set direction and height, with the lamp shown in the scene while you drag; intensity, ambient light, exposure, ground shadow;
-  - backgrounds (transparent / grey / white / black), PNG screenshot, animation playback and speed;
-  - colour and normal maps are used automatically, and the info panel says how many.
+  - backgrounds (transparent / grey / white / black), PNG screenshot; pick an animation clip to play, adjustable speed;
+  - colour and normal maps are used automatically, and the info panel says how many;
+  - the info panel lists triangles, vertices, meshes / materials, texture count and largest size, animations and skinned meshes, real-world size, bottom height and the glTF extensions used;
+  - **QA hints** for game assets: over 150k triangles, textures over 2048px, more than 100 meshes, too large or too small (wrong units?), bottom not on the ground, missing normals or UVs.
 - **Talk (去沟通)**: puts the model as a file tag into the composer of the conversation or channel open on the left, at the caret, without replacing what you typed and without sending. The model is registered in the Library group 「3D 素材库」 (registered only, never copied or moved).
+- **QA & talk**: next to the QA hints. Like Talk, it puts the model tag into the composer, followed by a read-only QA request with the preview's stats and hints, unsent, so you can check it before sending.
 - **Save lighting and talk**: saves the current lighting, camera and display settings, restored the next time the model (or another version in its group) opens. It also creates a page in the Library group 「3D 素材库/灯光方案」 with the model, a table of the values, a screenshot of the view and the raw values, and puts one tag for that page into the composer, named like "A3D-04f.glb · 灯光 #2".
 - **Read-only**: never modifies, moves or deletes your model files.
 

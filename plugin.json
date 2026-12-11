@@ -1,6 +1,6 @@
 {
   "name": "asset-library-3d",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A 3D asset library on Mira's right bar. Collects the GLB, glTF, FBX and OBJ models in the folders you choose (Windows or macOS paths), hides byte-identical copies, groups high / low poly and other variants into one switchable card, and previews them in 3D with draggable lighting. 去沟通 / Talk puts a model tag into the open conversation's composer without sending. Read-only; needs the bundled local helper.",
   "author": {
     "name": "Rick"

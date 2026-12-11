@@ -191,7 +191,8 @@ export async function loadModel(rel, onProgress, { textures = true } = {}) {
     loader.register(imgTextures);
     try {
       const g = await loader.parseAsync(buf, '');
-      return { object: g.scene, animations: g.animations || [], revoke() { for (const u of urls.values()) URL.revokeObjectURL(u); } };
+      const extensions = (g.parser && g.parser.json && g.parser.json.extensionsUsed) || [];
+      return { object: g.scene, animations: g.animations || [], extensions, revoke() { for (const u of urls.values()) URL.revokeObjectURL(u); } };
     } finally { draco.dispose(); }
   }
   const urls = textures ? await siblingImages(rel, 64 * 1048576) : new Map();
